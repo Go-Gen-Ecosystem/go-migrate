@@ -128,13 +128,41 @@ _, err = m.Up(ctx)
   - history administration: `Repair(ctx, migrate.RepairTarget{Migration: "3", Action: migrate.RepairClearFailed})`, `MarkApplied`, `Baseline`, `Tag`. To accept deliberate checksum drift, use `migrate.RepairAcceptChecksum` for that version. Bare `Repair(ctx)` returns `ErrInvalidArgument` and changes nothing.
 - **Approved plans:** `m.Up(ctx, migrate.ExpectPlan(id))` runs only if the plan, computed again under the lock, still has the ID that was reviewed; otherwise it fails with `ErrPlanChanged` and runs nothing.
 - **Options:**
-  - `WithFS`, `WithGoMigrations`, `WithTable`, `WithLockWait`;
+  - `WithFS`, `WithRemoteSource`, `WithGoMigrations`, `WithTable`, `WithLockWait`;
   - `WithLogger` ([halolog](https://github.com/go-gen-ecosystem/halolog));
   - `WithPlaceholders`, `WithContexts`, `WithLabels`, `WithBaselineOnMigrate`;
   - `WithAllowOutOfOrder`, `WithAllowMissing`, `WithHooks`, `WithInstalledBy`.
 - **Without a database:** `migrate.Lint(dialect, opts...)` analyzes migrations with no connection.
 - **Errors:** every error works with `errors.Is`, and `migrate.ErrorCodes(err)` gives stable codes.
 - **Concurrency:** a `Migrator` is immutable after `New` and safe for concurrent use.
+
+### Load SQL from a remote release
+
+For SQL stored separately from the application, pass a trusted release manifest
+and an HTTPS directory to `New`. Each entry pins the exact file bytes, including
+line endings. This example loads one migration from the v1.1.1 commit.
+
+```go
+src := migrate.RemoteSource{
+	BaseURL: "https://raw.githubusercontent.com/go-gen-ecosystem/go-migrate/6bae73ca46e1ec56eaa215d22fd4306072960cdf/examples/migrations/",
+	Files: []migrate.RemoteFile{{
+		Path:   "0001_create_users.sql",
+		Size:   320,
+		SHA256: "52409cedfba58e3c1bfd89c700dcd75d834e46e9a8a33fdf30fa5bc385878154",
+	}},
+}
+m, err := migrate.New(db, "postgres", migrate.WithRemoteSource(ctx, src))
+if err != nil {
+	return err
+}
+_, err = m.Up(ctx)
+```
+
+Supply the manifest with the application or through a trusted release channel.
+`Concurrency` defaults to 4 concurrent downloads. `MaxBytes` defaults to
+64 MiB across all declared SQL bodies. A failed download, size check, or hash
+check aborts construction. Once built, the migrator plans and executes from
+memory in the same order as a local catalog.
 
 ## Migration files
 

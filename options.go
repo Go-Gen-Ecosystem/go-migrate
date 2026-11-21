@@ -4,12 +4,17 @@
 package migrate
 
 import (
+	"context"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-gen-ecosystem/halolog"
 	"github.com/go-gen-ecosystem/halolog/core"
+
+	"github.com/go-gen-ecosystem/go-migrate/internal/script"
+	"github.com/go-gen-ecosystem/go-migrate/internal/source"
 )
 
 // Defaults.
@@ -26,7 +31,7 @@ type Option func(*options)
 
 type options struct {
 	approvalEndpoint string
-	fsys             fs.FS
+	loadSQL          func(script.Lexical) (*source.Set, error)
 	goMigrations     []GoMigration
 	table            string
 	lockWait         time.Duration
@@ -59,7 +64,31 @@ func defaults() options {
 
 // WithFS loads SQL migrations from fsys, e.g. os.DirFS("migrations") or an
 // embed.FS (use fs.Sub to point at a subdirectory).
-func WithFS(fsys fs.FS) Option { return func(o *options) { o.fsys = fsys } }
+func WithFS(fsys fs.FS) Option {
+	return func(o *options) {
+		o.loadSQL = nil
+		if fsys != nil {
+			o.loadSQL = func(lx script.Lexical) (*source.Set, error) { return source.LoadAll(fsys, lx) }
+		}
+	}
+}
+
+// WithRemoteSource loads SQL from a trusted manifest over HTTPS during New
+// or Lint. The last WithFS or WithRemoteSource option selects the SQL source.
+// ctx controls retrieval. The resulting Migrator runs from its verified catalog.
+func WithRemoteSource(ctx context.Context, src RemoteSource) Option {
+	// Oversized manifests fail validation on length alone.
+	if len(src.Files) <= remoteMaxFiles {
+		src.Files = slices.Clone(src.Files)
+	}
+	return func(o *options) {
+		o.loadSQL = func(lx script.Lexical) (*source.Set, error) {
+			return source.LoadManifest(lx, func(visit func(string, []byte, error) error) error {
+				return src.walk(ctx, visit)
+			})
+		}
+	}
+}
 
 // WithGoMigrations registers migrations written in Go. Their versions share
 // one ordering with SQL migrations and must not collide with them.

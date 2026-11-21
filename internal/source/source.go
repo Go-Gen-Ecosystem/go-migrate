@@ -122,8 +122,8 @@ type Set struct {
 
 // LoadAll is Load plus SQL callback files.
 func LoadAll(fsys fs.FS, lx script.Lexical) (*Set, error) {
-	groups := map[string]*pair{}
-	set := &Set{}
+	c := newCollector(lx)
+	read := func(p string) ([]byte, error) { return fs.ReadFile(fsys, p) }
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -138,22 +138,55 @@ func LoadAll(fsys fs.FS, lx script.Lexical) (*Set, error) {
 		if !strings.EqualFold(path.Ext(p), ".sql") || strings.HasPrefix(d.Name(), ".") {
 			return nil
 		}
-		if m := callbackName.FindStringSubmatch(d.Name()); m != nil {
-			cb, err := loadCallback(fsys, p, canonicalEvent[strings.ToLower(m[1])], lx)
-			if err != nil {
-				return err
-			}
-			set.Callbacks = append(set.Callbacks, cb)
-			return nil
-		}
-		return addFile(fsys, p, groups, lx)
+		return c.add(p, read)
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	set.Files = make([]*File, 0, len(groups))
-	for _, g := range groups {
+	return c.finish()
+}
+
+// LoadManifest consumes verified file results in directory walk order.
+// A read error is reported at the same point as a local filesystem error.
+func LoadManifest(lx script.Lexical, walk func(func(string, []byte, error) error) error) (*Set, error) {
+	c := newCollector(lx)
+	err := walk(func(p string, body []byte, readErr error) error {
+		return c.add(p, func(string) ([]byte, error) { return body, readErr })
+	})
+	if err != nil {
+		return nil, err
+	}
+	return c.finish()
+}
+
+type collector struct {
+	lx        script.Lexical
+	groups    map[string]*pair
+	order     []*pair
+	callbacks []*Callback
+}
+
+func newCollector(lx script.Lexical) *collector {
+	return &collector{lx: lx, groups: make(map[string]*pair)}
+}
+
+func (c *collector) add(p string, read func(string) ([]byte, error)) error {
+	if m := callbackName.FindStringSubmatch(path.Base(p)); m != nil {
+		cb, err := loadCallback(read, p, canonicalEvent[strings.ToLower(m[1])], c.lx)
+		if err != nil {
+			return err
+		}
+		c.callbacks = append(c.callbacks, cb)
+		return nil
+	}
+	return c.addFile(p, read)
+}
+
+func (c *collector) finish() (*Set, error) {
+	set := &Set{Files: make([]*File, 0, len(c.order)), Callbacks: c.callbacks}
+	// Report deferred parse errors in discovery order across both sources.
+	for _, g := range c.order {
 		f, err := g.build()
 		if err != nil {
 			return nil, err
@@ -165,8 +198,8 @@ func LoadAll(fsys fs.FS, lx script.Lexical) (*Set, error) {
 	return set, nil
 }
 
-func loadCallback(fsys fs.FS, p, event string, lx script.Lexical) (*Callback, error) {
-	content, err := fs.ReadFile(fsys, p)
+func loadCallback(read func(string) ([]byte, error), p, event string, lx script.Lexical) (*Callback, error) {
+	content, err := read(p)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", p, err)
 	}
@@ -180,7 +213,7 @@ func loadCallback(fsys fs.FS, p, event string, lx script.Lexical) (*Callback, er
 	return &Callback{Event: event, Name: p, Script: sc}, nil
 }
 
-func addFile(fsys fs.FS, p string, groups map[string]*pair, lx script.Lexical) error {
+func (c *collector) addFile(p string, read func(string) ([]byte, error)) error {
 	base := path.Base(p)
 	var m []string
 	if fm := flywayName.FindStringSubmatch(base); fm != nil {
@@ -188,7 +221,7 @@ func addFile(fsys fs.FS, p string, groups map[string]*pair, lx script.Lexical) e
 	} else if m = fileName.FindStringSubmatch(base); m == nil {
 		return fmt.Errorf("%s: %w", p, ErrBadFileName)
 	}
-	content, err := fs.ReadFile(fsys, p)
+	content, err := read(p)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", p, err)
 	}
@@ -202,27 +235,28 @@ func addFile(fsys fs.FS, p string, groups map[string]*pair, lx script.Lexical) e
 		key = "r:" + strings.ToLower(desc)
 	}
 
-	g := groups[key]
+	g := c.groups[key]
 	if g == nil {
 		g = &pair{name: key, desc: desc, repeatable: repeatable}
-		groups[key] = g
+		c.groups[key] = g
+		c.order = append(c.order, g)
 	}
 	switch strings.ToLower(m[4]) {
 	case ".up":
 		if g.up != nil {
 			return dup(p, g.upName)
 		}
-		g.up, g.upName = parseFile(content, script.Up, lx), p
+		g.up, g.upName = parseFile(content, script.Up, c.lx), p
 	case ".down":
 		if g.down != nil || g.single {
 			return dup(p, g.downName+g.upName)
 		}
-		g.down, g.downName = parseFile(content, script.Down, lx), p
+		g.down, g.downName = parseFile(content, script.Down, c.lx), p
 	default:
 		if g.up != nil || g.down != nil {
 			return dup(p, g.upName+g.downName)
 		}
-		g.up, g.upName, g.single = parseFile(content, script.Up, lx), p, true
+		g.up, g.upName, g.single = parseFile(content, script.Up, c.lx), p, true
 	}
 	if g.desc == "" {
 		g.desc = desc

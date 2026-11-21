@@ -26,11 +26,14 @@ type loader struct {
 func loadCatalog(d *dialect.Dialect, opts *options) (*catalog, error) {
 	l := loader{d: d, opts: opts, cat: &catalog{byKey: map[string]*unit{}, callbacks: map[string][]callback{}}}
 	set := &source.Set{}
-	if opts.fsys != nil {
+	if opts.loadSQL != nil {
 		var err error
-		if set, err = source.LoadAll(opts.fsys, d.Lexical()); err != nil {
+		if set, err = opts.loadSQL(d.Lexical()); err != nil {
 			return nil, err
 		}
+		// Execution only needs the compiled catalog. Release the filesystem or
+		// remote manifest, request context and HTTP client after discovery.
+		opts.loadSQL = nil
 	}
 	for _, f := range set.Files {
 		u, err := l.sqlUnit(f)
