@@ -57,11 +57,19 @@ var flywayName = regexp.MustCompile(`(?i)^v(\d+(?:[._]\d+)*)__(.+?)(\.up|\.down)
 
 var fileName = regexp.MustCompile(`(?i)^(?:v?(\d+(?:\.\d+)*)|(r))(?:_{1,2}(.*?))?(\.up|\.down)?\.sql$`)
 
+// Parse each file while walking so its input buffer can be collected. Report
+// parse errors after discovery, when both names of a pair are known and
+// directory, read, and duplicate-version errors have already been checked.
+type parsedFile struct {
+	script script.Script
+	err    error
+}
+
 type pair struct {
 	name       string
 	desc       string
 	repeatable bool
-	up, down   []byte
+	up, down   *parsedFile
 	upName     string
 	downName   string
 	single     bool
@@ -138,7 +146,7 @@ func LoadAll(fsys fs.FS, lx script.Lexical) (*Set, error) {
 			set.Callbacks = append(set.Callbacks, cb)
 			return nil
 		}
-		return addFile(fsys, p, groups)
+		return addFile(fsys, p, groups, lx)
 	})
 	if err != nil {
 		return nil, err
@@ -146,7 +154,7 @@ func LoadAll(fsys fs.FS, lx script.Lexical) (*Set, error) {
 
 	set.Files = make([]*File, 0, len(groups))
 	for _, g := range groups {
-		f, err := g.build(lx)
+		f, err := g.build()
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +180,7 @@ func loadCallback(fsys fs.FS, p, event string, lx script.Lexical) (*Callback, er
 	return &Callback{Event: event, Name: p, Script: sc}, nil
 }
 
-func addFile(fsys fs.FS, p string, groups map[string]*pair) error {
+func addFile(fsys fs.FS, p string, groups map[string]*pair, lx script.Lexical) error {
 	base := path.Base(p)
 	var m []string
 	if fm := flywayName.FindStringSubmatch(base); fm != nil {
@@ -204,17 +212,17 @@ func addFile(fsys fs.FS, p string, groups map[string]*pair) error {
 		if g.up != nil {
 			return dup(p, g.upName)
 		}
-		g.up, g.upName = content, p
+		g.up, g.upName = parseFile(content, script.Up, lx), p
 	case ".down":
 		if g.down != nil || g.single {
 			return dup(p, g.downName+g.upName)
 		}
-		g.down, g.downName = content, p
+		g.down, g.downName = parseFile(content, script.Down, lx), p
 	default:
 		if g.up != nil || g.down != nil {
 			return dup(p, g.upName+g.downName)
 		}
-		g.up, g.upName, g.single = content, p, true
+		g.up, g.upName, g.single = parseFile(content, script.Up, lx), p, true
 	}
 	if g.desc == "" {
 		g.desc = desc
@@ -222,11 +230,21 @@ func addFile(fsys fs.FS, p string, groups map[string]*pair) error {
 	return nil
 }
 
+func parseFile(content []byte, dir script.Direction, lx script.Lexical) *parsedFile {
+	// The loader has historically treated a nil read as a missing file and
+	// a non-nil empty read as an empty script.
+	if content == nil {
+		return nil
+	}
+	sc, err := script.Parse(content, dir, lx)
+	return &parsedFile{script: sc, err: err}
+}
+
 func dup(a, b string) error {
 	return fmt.Errorf("%w: %s and %s", ErrDuplicateVersion, a, b)
 }
 
-func (g *pair) build(lx script.Lexical) (*File, error) {
+func (g *pair) build() (*File, error) {
 	if g.up == nil {
 		return nil, fmt.Errorf("%s: %w", g.downName, ErrMissingUp)
 	}
@@ -236,9 +254,9 @@ func (g *pair) build(lx script.Lexical) (*File, error) {
 	}
 	var err error
 	if g.single {
-		f.Script, err = script.Parse(g.up, script.Up, lx)
+		f.Script, err = g.up.script, g.up.err
 	} else {
-		f.Script, err = parsePair(g.up, g.down, lx)
+		f.Script, err = buildPair(g.up, g.down)
 		if g.down != nil {
 			f.Name = g.upName + " | " + g.downName
 		}
@@ -255,16 +273,16 @@ func (g *pair) build(lx script.Lexical) (*File, error) {
 	return f, nil
 }
 
-func parsePair(up, down []byte, lx script.Lexical) (script.Script, error) {
-	u, err := script.Parse(up, script.Up, lx)
-	if err != nil {
-		return script.Script{}, err
+func buildPair(up, down *parsedFile) (script.Script, error) {
+	if up.err != nil {
+		return script.Script{}, up.err
 	}
+	u := up.script
 	if down != nil {
-		d, err := script.Parse(down, script.Down, lx)
-		if err != nil {
-			return script.Script{}, err
+		if down.err != nil {
+			return script.Script{}, down.err
 		}
+		d := down.script
 		if !d.Up.Empty(anyComment) {
 			return script.Script{}, ErrUpInDownFile
 		}

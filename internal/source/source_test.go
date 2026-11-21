@@ -6,6 +6,7 @@ package source
 import (
 	"errors"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -22,6 +23,77 @@ func mapFS(files map[string]string) fstest.MapFS {
 		m[k] = &fstest.MapFile{Data: []byte(v)}
 	}
 	return m
+}
+
+type observedFS struct {
+	fstest.MapFS
+	unreadable string
+	nilFile    string
+	reads      []string
+}
+
+func (f *observedFS) ReadFile(name string) ([]byte, error) {
+	f.reads = append(f.reads, name)
+	switch name {
+	case f.unreadable:
+		return nil, fs.ErrPermission
+	case f.nilFile:
+		return nil, nil
+	default:
+		return f.MapFS.ReadFile(name)
+	}
+}
+
+func TestLoadErrorPrecedence(t *testing.T) {
+	const malformed = "-- +migrate StatementBegin\nSELECT 1;"
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string
+		unreadable string
+		want       error
+		reads      []string
+	}{
+		{"read after malformed SQL", map[string]string{"1_a.sql": malformed, "2_b.sql": ""}, "2_b.sql", fs.ErrPermission, []string{"1_a.sql", "2_b.sql"}},
+		{"unreadable duplicate", map[string]string{"001_a.sql": malformed, "1_b.sql": ""}, "1_b.sql", fs.ErrPermission, []string{"001_a.sql", "1_b.sql"}},
+		{"readable duplicate", map[string]string{"001_a.sql": malformed, "1_b.sql": "SELECT 1;"}, "", ErrDuplicateVersion, []string{"001_a.sql", "1_b.sql"}},
+		{"callback after malformed SQL", map[string]string{"1_a.sql": malformed, "afterMigrate.sql": "-- +migrate Context dev\nSELECT 1;"}, "", ErrMisplacedDirective, []string{"1_a.sql", "afterMigrate.sql"}},
+		{"malformed Up and Down", map[string]string{"1_a.down.sql": malformed, "1_a.up.sql": "-- +migrate Typo\nSELECT 1;"}, "", script.ErrUnknownDirective, []string{"1_a.down.sql", "1_a.up.sql"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &observedFS{MapFS: mapFS(tc.files), unreadable: tc.unreadable}
+			_, err := loadAll(src)
+			if !errors.Is(err, tc.want) || !slices.Equal(src.reads, tc.reads) {
+				t.Fatalf("error = %v, reads = %v; want %v, %v", err, src.reads, tc.want, tc.reads)
+			}
+		})
+	}
+}
+
+func TestLoadEmptyReadFile(t *testing.T) {
+	const sql = "SELECT 1;"
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string
+		nilFile    string
+		wantErr    error
+		wantSource string
+	}{
+		{"nil single", map[string]string{"1_a.sql": ""}, "1_a.sql", ErrMissingUp, ""},
+		{"nil Up", map[string]string{"1_a.up.sql": "", "1_a.down.sql": sql}, "1_a.up.sql", ErrMissingUp, ""},
+		{"nil Down", map[string]string{"1_a.up.sql": sql, "1_a.down.sql": ""}, "1_a.down.sql", nil, "1_a.up.sql"},
+		{"nil before same version", map[string]string{"001_a.sql": "", "1_b.sql": sql}, "001_a.sql", nil, "1_b.sql"},
+		{"empty single", map[string]string{"1_a.sql": ""}, "", ErrEmptyUp, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, err := load(&observedFS{MapFS: mapFS(tc.files), nilFile: tc.nilFile})
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tc.wantErr)
+			}
+			if err == nil && (len(files) != 1 || files[0].Name != tc.wantSource || !files[0].Script.Down.Empty(anyComment)) {
+				t.Fatalf("expected only %s with no Down, got %+v", tc.wantSource, files)
+			}
+		})
+	}
 }
 
 func TestCompare(t *testing.T) {
