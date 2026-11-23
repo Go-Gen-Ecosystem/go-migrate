@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package mongodb provides an offline, immutable catalog of native MongoDB
-// database commands. It does not connect to MongoDB or execute migrations.
+// Package mongodb loads native MongoDB command catalogs and runs versioned
+// migrations on replica sets using the official Go driver.
 package mongodb
 
 import (
@@ -77,7 +77,7 @@ var numericVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*$`)
 // The initial transaction-oriented profile allows insert, update, delete,
 // create and createIndexes on ordinary application collections. Only their
 // explicitly supported fields are accepted. Session/transaction/database and
-// writeConcern fields belong to an eventual runner and cannot appear here.
+// writeConcern fields belong to the runner and cannot appear here.
 // Collections beginning system. or gomigrate_ are reserved. This is offline
 // structural validation; server version, authorization and transaction support
 // still require online checks by a caller.
@@ -191,6 +191,20 @@ func (c *Catalog) Migrations() []Migration {
 // version and direction. Missing Down returns migrate.ErrIrreversible; invalid
 // versions/directions and missing versions use the root package's sentinels.
 func (c *Catalog) Commands(version string, dir migrate.Direction) ([]bson.Raw, error) {
+	commands, err := c.commandsFor(version, dir)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]bson.Raw, len(commands))
+	for i, command := range commands {
+		result[i] = slices.Clone(command)
+	}
+	return result, nil
+}
+
+// commandsFor is package-private, immutable access for planning/execution.
+// Only the public accessor exposes copies that callers can modify.
+func (c *Catalog) commandsFor(version string, dir migrate.Direction) ([]bson.Raw, error) {
 	if c == nil || dir != migrate.Up && dir != migrate.Down {
 		return nil, migrate.ErrInvalidArgument
 	}
@@ -208,11 +222,7 @@ func (c *Catalog) Commands(version string, dir migrate.Direction) ([]bson.Raw, e
 			return nil, migrate.ErrIrreversible
 		}
 	}
-	result := make([]bson.Raw, len(commands))
-	for i, command := range commands {
-		result[i] = slices.Clone(command)
-	}
-	return result, nil
+	return commands, nil
 }
 
 func readCatalogFile(fsys fs.FS, name string, limit int64) (data []byte, err error) {

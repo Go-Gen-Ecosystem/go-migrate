@@ -315,9 +315,41 @@ Its `1_seed.down.json` can target that document explicitly:
 [{"delete":"accounts","deletes":[{"q":{"_id":"fixture-account"},"limit":1}]}]
 ```
 
-In Go, `mongodb.OpenCatalog(fsys)` validates the same files. This capability
-covers the command catalog. The six SQL engines listed above have separate
-execution adapters.
+In Go, pass the catalog and a database from the official MongoDB Go driver to
+`mongodb.NewRunner`. Call `Initialize(ctx)` once to establish the target's
+migration history. A preview reads that history and returns an ID bound to the
+replica set, database, current history and commands.
+
+For review, call `runner.Plan(ctx, request)`. For each selected version,
+`catalog.Commands(version, plan.Direction)` returns its ordered BSON commands.
+Store the approved ID outside the migration process. The deployment step takes
+that ID as input and rechecks it against the live target under the write lock.
+
+Reserve `gomigrate_history` exclusively for the runner. Deleting it also
+deletes the evidence of applied versions. Restore the history and reconcile
+application data before resuming migrations after such a loss.
+
+```go
+func applyRelease(ctx context.Context, runner *mongodb.Runner, approvedPlanID string) error {
+    request := mongodb.Request{Direction: migrate.Up, Target: "1"}
+    _, err := runner.Execute(ctx, request, approvedPlanID)
+    return err
+}
+```
+
+The runner executes the selected batch and its history changes in one MongoDB
+transaction. A failure in the second migration also rolls back the first.
+Choose a smaller target if the batch exceeds the server's transaction lifetime.
+Set a deadline on the operation context. The driver can retry the commit
+request for the same transaction when the reply is lost. After an unknown
+commit result, reconnect to the primary, inspect the effects
+and generate a fresh plan. Bootstrap inspects the history collection and its
+indexes. The runner needs permission to read the replica set configuration
+(`replSetGetConfig`), manage its history and run the selected application
+commands. This Go API targets replica sets that expose
+`replSetGetConfig`. MongoDB excludes Atlas M0 and Flex clusters from that
+command. The CLI and MCP `lint` commands can validate the files offline.
+[MongoDB command availability](https://www.mongodb.com/docs/manual/reference/command/replSetGetConfig/)
 
 ### SQL migrations
 
