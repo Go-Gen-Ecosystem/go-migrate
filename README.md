@@ -624,8 +624,41 @@ The first key component partitions the events by tenant. The second orders
 rows within a partition. Changing their order changes the migration checksum.
 Each file contains one table definition or drop. Table names are local to the
 target keyspace. Use `cassandra.ParseCatalog(fsys)` from Go to inspect the
-compiled statements and checksums. This profile currently provides offline
-validation. [Cassandra data definition](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/ddl.html)
+compiled statements and checksums. [Cassandra data definition](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/ddl.html)
+
+The Go runner accepts one new table per Up migration and an optional Down
+that drops that same table. Configure an Apache GoCQL v2 session with host
+discovery enabled, then pass the session, keyspace name and parsed catalog to
+`cassandra.NewRunner(session, keyspace, catalog)`. The execution profile covers
+Apache Cassandra 5.0, one datacenter, and a durable keyspace using
+`NetworkTopologyStrategy` with full replicas. The keyspace's replication
+factor controls how many nodes store the journal. The runner checks each
+member's local schema tables and its view of the live schema through
+`DESCRIBE`, including members outside that replica set.
+Each advertised native endpoint must be independently reachable from the
+client. The journal stores at most 1 MiB of state and 10,000 applied versions.
+A claim reserves enough space for its completion before application DDL runs.
+
+Call `runner.Initialize(ctx)` once to provision the `gomigrate_history`
+table. Review `runner.Plan(ctx, migrate.Up)` and pass the reviewed ID to
+`runner.Execute(ctx, migrate.Up, reviewedID)`. The preview includes the
+qualified table name and the UUID the runner asks Cassandra to assign. Each attempt
+reserves the next journal revision with a lightweight transaction. Rollback
+checks the UUID of the previously created table before dispatch. Reserve the
+control table for the runner. Keep cluster membership, node versions and
+replication settings stable during execution and recovery. Schedule independent
+schema changes outside that window.
+
+If a response is lost, inspect the durable claim with `runner.InspectClaim(ctx)`.
+If peers still advertise different schema versions, inspection returns
+`cassandra.ErrTopology`. Repeat the inspection after schema agreement.
+`runner.Resume(ctx)` can complete its history entry after every original node
+shows the expected outcome. For CREATE, each node must report the generated
+UUID and the compiled schema. For DROP, each must report the table absent.
+Recovery issues no application DDL and also works through
+`cassandra.NewJournal(session, keyspace)` without migration files. A crash
+after reservation and before dispatch can leave a pending claim that requires
+operator investigation.
 
 ## SQLite driver selection
 

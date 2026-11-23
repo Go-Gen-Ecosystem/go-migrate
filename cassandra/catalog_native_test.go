@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -291,7 +292,7 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 	}
 }
 
-func cleanupNativeCQL(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, keyspace, owner, ownerTable, applicationTable string, created bool, ownerID gocql.UUID) {
+func cleanupNativeCQL(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, keyspace, owner, ownerTable, applicationTable string, created bool, ownerID gocql.UUID, extraTables ...string) {
 	t.Helper()
 	if !created {
 		return
@@ -315,7 +316,7 @@ func cleanupNativeCQL(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUI
 		var name string
 		unexpected := false
 		for iter.Scan(&name) {
-			if name != ownerTable && name != applicationTable {
+			if name != ownerTable && name != applicationTable && !slices.Contains(extraTables, name) {
 				unexpected = true
 			}
 		}
@@ -333,20 +334,25 @@ func cleanupNativeCQL(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUI
 		}
 	}
 	t.Logf("closing exclusively owned CQL keyspace %s after fixture/marker identity checks", keyspace)
+	cleanupStarted := time.Now()
 	if err := nodes[0].Query(`DROP KEYSPACE "` + keyspace + `"`).ExecContext(ctx); err != nil {
 		t.Errorf("CQL keyspace cleanup failed for %s: %v", keyspace, err)
 		return
 	}
 	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
-		for _, node := range nodes {
+		for i, node := range nodes {
 			var found string
-			if err := node.Query("SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?", keyspace).ScanContext(attempt, &found); !errors.Is(err, gocql.ErrNotFound) {
-				return errors.New("owned CQL keyspace still visible")
+			err := node.Query("SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?", keyspace).ScanContext(attempt, &found)
+			if err == nil {
+				return fmt.Errorf("owned CQL keyspace still visible on node %d", i+1)
+			}
+			if !errors.Is(err, gocql.ErrNotFound) {
+				return fmt.Errorf("owned CQL keyspace inspection failed on node %d: %w", i+1, err)
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Errorf("CQL cleanup verification failed for %s: %v", keyspace, err)
+		t.Errorf("CQL cleanup verification failed for %s after %s: %v", keyspace, time.Since(cleanupStarted), err)
 		return
 	}
 	t.Logf("owned CQL keyspace %s confirmed absent on both nodes", keyspace)

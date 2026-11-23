@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package cassandra validates bounded, versioned native CQL table catalogs
-// offline. It does not connect to Cassandra or execute migrations.
+// Package cassandra compiles versioned CQL table migrations and executes
+// approved table changes on Apache Cassandra. Catalog parsing works offline.
 package cassandra
 
 import (
@@ -19,7 +19,7 @@ import (
 
 // Migration is independent metadata. Checksum covers the exact canonical Up
 // CQL, including column and primary-key order, identifier case and scalar types.
-// Down is excluded; any future execution approval must bind Down separately.
+// The execution plan also binds the Down statement and its source path.
 type Migration struct {
 	Version, Description, Checksum string
 	UpFile, DownFile               string
