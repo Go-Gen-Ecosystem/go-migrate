@@ -33,7 +33,7 @@ func (g *globals) parseGitHubSource(spec string) (*migrate.GitHubSource, error) 
 
 func (g *globals) requireWritableSource() error {
 	if g.remoteSource() {
-		return fmt.Errorf("remote sources (--github-source, --s3-source) are read-only; init, create and create_migration require a local directory: %w", migrate.ErrInvalidArgument)
+		return fmt.Errorf("remote sources are read-only; init, create and create_migration require a local directory: %w", migrate.ErrInvalidArgument)
 	}
 	return nil
 }

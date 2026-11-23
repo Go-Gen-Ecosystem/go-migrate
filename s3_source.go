@@ -17,9 +17,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-
-	"github.com/go-gen-ecosystem/go-migrate/internal/script"
-	"github.com/go-gen-ecosystem/go-migrate/internal/source"
 )
 
 // S3ObjectReader is implemented by *s3.Client. Custom implementations must honor
@@ -52,13 +49,7 @@ type S3Source struct {
 // WithS3Source loads a pinned S3 catalog during New or Lint. The last SQL source
 // option selects the source. Execution uses the resulting verified catalog.
 func WithS3Source(ctx context.Context, src S3Source) Option {
-	return func(o *options) {
-		o.loadSQL = func(lx script.Lexical) (*source.Set, error) {
-			return source.LoadManifest(lx, func(visit func(string, []byte, error) error) error {
-				return src.walk(ctx, visit)
-			})
-		}
-	}
+	return withCatalogSource(ctx, src)
 }
 
 const s3MaxManifestBytes = 8 << 20

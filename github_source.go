@@ -6,20 +6,14 @@ package migrate
 import (
 	"bytes"
 	"context"
-	"crypto/sha1" // Git's SHA-1 object identity, not a caller-approved SHA-256 manifest.
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"path"
 	"sort"
 	"strings"
-
-	"github.com/go-gen-ecosystem/go-migrate/internal/script"
-	"github.com/go-gen-ecosystem/go-migrate/internal/source"
 )
 
 // GitHubSource discovers SQL in a GitHub.com repository at an immutable commit.
@@ -48,19 +42,8 @@ type GitHubSource struct {
 // ctx controls retrieval. The last WithFS, WithRemoteSource or WithGitHubSource
 // option selects the SQL source.
 func WithGitHubSource(ctx context.Context, src GitHubSource) Option {
-	return func(o *options) {
-		o.loadSQL = func(lx script.Lexical) (*source.Set, error) {
-			return source.LoadManifest(lx, func(visit func(string, []byte, error) error) error {
-				return src.walk(ctx, visit)
-			})
-		}
-	}
+	return withCatalogSource(ctx, src)
 }
-
-const (
-	githubMaxTreeBytes   = 32 << 20
-	githubMaxTreeEntries = 100000
-)
 
 type githubTreeEntry struct {
 	Path string `json:"path"`
@@ -107,7 +90,7 @@ func (tree *githubTreeResponse) UnmarshalJSON(data []byte) error {
 			}
 			tree.Tree = make([]githubTreeEntry, 0)
 			for d.More() {
-				if len(tree.Tree) >= githubMaxTreeEntries {
+				if len(tree.Tree) >= maxGitTreeEntries {
 					return errors.New("tree exceeds entry cap")
 				}
 				var entry githubTreeEntry
@@ -150,11 +133,11 @@ func (s GitHubSource) walk(ctx context.Context, visit func(string, []byte, error
 	if err := s.readJSON(ctx, client, base+"commits/"+strings.ToLower(s.Commit), 1<<20, &commit); err != nil {
 		return err
 	}
-	if !strings.EqualFold(commit.SHA, s.Commit) || !githubSHA(commit.Tree.SHA) {
+	if !strings.EqualFold(commit.SHA, s.Commit) || !validGitObjectID(commit.Tree.SHA) {
 		return errors.New("github source: commit response does not match pinned commit or has an invalid tree SHA")
 	}
 	var tree githubTreeResponse
-	if err := s.readJSON(ctx, client, base+"trees/"+strings.ToLower(commit.Tree.SHA)+"?recursive=1", githubMaxTreeBytes, &tree); err != nil {
+	if err := s.readJSON(ctx, client, base+"trees/"+strings.ToLower(commit.Tree.SHA)+"?recursive=1", maxGitTreeBytes, &tree); err != nil {
 		return err
 	}
 	if !strings.EqualFold(tree.SHA, commit.Tree.SHA) || tree.Truncated == nil || *tree.Truncated || tree.Tree == nil {
@@ -183,10 +166,10 @@ func (s GitHubSource) validate() error {
 	if !validName(s.Owner, true) || !validName(s.Repository, false) {
 		return errors.New("github source: invalid GitHub owner or repository name")
 	}
-	if !githubSHA(s.Commit) {
+	if !validGitObjectID(s.Commit) {
 		return errors.New("github source: Commit must be a full 40-digit hexadecimal commit SHA")
 	}
-	if s.Dir != "" && (!githubSafePath(s.Dir) || githubHiddenPath(s.Dir)) {
+	if s.Dir != "" && (!safeRepositoryPath(s.Dir) || hiddenRepositoryPath(s.Dir)) {
 		return errors.New("github source: Dir must be a safe relative directory without hidden components")
 	}
 	for _, c := range s.Token {
@@ -197,30 +180,8 @@ func (s GitHubSource) validate() error {
 	return nil
 }
 
-func githubSHA(s string) bool {
-	if len(s) != sha1.Size*2 {
-		return false
-	}
-	var digest [sha1.Size]byte
-	_, err := hex.Decode(digest[:], []byte(s))
-	return err == nil
-}
-
-func githubSafePath(p string) bool {
-	return len(p) <= 4096 && fs.ValidPath(p) && p != "." && !strings.ContainsAny(p, "\\%?#:\x00\r\n")
-}
-
-func githubHiddenPath(p string) bool {
-	for component := range strings.SplitSeq(p, "/") {
-		if strings.HasPrefix(component, ".") {
-			return true
-		}
-	}
-	return false
-}
-
 func (s GitHubSource) selectEntries(tree []githubTreeEntry) ([]githubTreeEntry, error) {
-	if len(tree) > githubMaxTreeEntries {
+	if len(tree) > maxGitTreeEntries {
 		return nil, errors.New("github source: tree exceeds 100000 entries")
 	}
 	names := make(map[string]int)
@@ -237,7 +198,7 @@ func (s GitHubSource) selectEntries(tree []githubTreeEntry) ([]githubTreeEntry, 
 	}
 	if s.Dir != "" {
 		i, exists := names[s.Dir]
-		if !exists || tree[i].Type != "tree" || tree[i].Mode != "040000" || !githubSHA(tree[i].SHA) {
+		if !exists || tree[i].Type != "tree" || tree[i].Mode != "040000" || !validGitObjectID(tree[i].SHA) {
 			return nil, errors.New("github source: requested directory is missing or is not a tree")
 		}
 	}
@@ -252,13 +213,13 @@ func (s GitHubSource) selectEntries(tree []githubTreeEntry) ([]githubTreeEntry, 
 				continue
 			}
 		}
-		if !githubSafePath(entry.Path) {
+		if !safeRepositoryPath(entry.Path) {
 			return nil, errors.New("github source: unsafe tree path")
 		}
-		if githubHiddenPath(name) {
+		if hiddenRepositoryPath(name) {
 			continue
 		}
-		if !githubSHA(entry.SHA) {
+		if !validGitObjectID(entry.SHA) {
 			return nil, errors.New("github source: invalid object SHA")
 		}
 		for parent := path.Dir(entry.Path); parent != "."; parent = path.Dir(parent) {
@@ -342,10 +303,7 @@ func (s GitHubSource) downloadBlob(ctx context.Context, client *http.Client, bas
 	if err != nil {
 		return nil, err
 	}
-	h := sha1.New()
-	_, _ = fmt.Fprintf(h, "blob %d\x00", len(data))
-	_, _ = h.Write(data)
-	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), entry.SHA) {
+	if !gitBlobMatches(data, entry.SHA) {
 		return nil, errors.New("github source: Git blob SHA does not match tree")
 	}
 	return data, nil

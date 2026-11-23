@@ -74,13 +74,23 @@ func WithFS(fsys fs.FS) Option {
 }
 
 // WithRemoteSource loads SQL from a trusted manifest over HTTPS during New
-// or Lint. The last WithFS or WithRemoteSource option selects the SQL source.
+// or Lint. The last SQL source option selects the catalog.
 // ctx controls retrieval. The resulting Migrator runs from its verified catalog.
 func WithRemoteSource(ctx context.Context, src RemoteSource) Option {
 	// Oversized manifests fail validation on length alone.
 	if len(src.Files) <= remoteMaxFiles {
 		src.Files = slices.Clone(src.Files)
 	}
+	return withCatalogSource(ctx, src)
+}
+
+// A catalog source supplies ordered SQL files to the shared scanner. The
+// provider owns discovery and the integrity checks for its wire format.
+type catalogSource interface {
+	walk(context.Context, func(string, []byte, error) error) error
+}
+
+func withCatalogSource(ctx context.Context, src catalogSource) Option {
 	return func(o *options) {
 		o.loadSQL = func(lx script.Lexical) (*source.Set, error) {
 			return source.LoadManifest(lx, func(visit func(string, []byte, error) error) error {

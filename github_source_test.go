@@ -239,11 +239,11 @@ func TestGitHubSourceRejectsUnsafeTreeAndLimits(t *testing.T) {
 			t.Fatalf("invalid size accepted: %d", size)
 		}
 	}
-	if _, err := (GitHubSource{}).selectEntries(make([]githubTreeEntry, githubMaxTreeEntries+1)); err == nil {
+	if _, err := (GitHubSource{}).selectEntries(make([]githubTreeEntry, maxGitTreeEntries+1)); err == nil {
 		t.Fatal("tree entry count limit not enforced")
 	}
 	var oversized githubTreeResponse
-	if err := json.Unmarshal([]byte(`{"tree":[`+strings.Repeat(`{},`, githubMaxTreeEntries)+`{}]}`), &oversized); err == nil || len(oversized.Tree) > githubMaxTreeEntries {
+	if err := json.Unmarshal([]byte(`{"tree":[`+strings.Repeat(`{},`, maxGitTreeEntries)+`{}]}`), &oversized); err == nil || len(oversized.Tree) > maxGitTreeEntries {
 		t.Fatal("tree JSON decoder did not enforce record cap before allocation")
 	}
 	entries := make([]githubTreeEntry, remoteMaxFiles+1)
@@ -311,7 +311,7 @@ func TestGitHubSourceRefusesRedirectAndSanitizesErrors(t *testing.T) {
 		"JSON":      githubRoundTripFunc(func(r *http.Request) (*http.Response, error) { return githubTestResponse(r, secret), nil }),
 		"oversized metadata": githubRoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			resp := githubTestResponse(r, secret)
-			resp.ContentLength = githubMaxTreeBytes + 1
+			resp.ContentLength = maxGitTreeBytes + 1
 			return resp, nil
 		}),
 	} {

@@ -205,6 +205,22 @@ The AWS SDK uses the workload's region and credential chain. Grant
 fetches those keys directly and verifies every digest before building the
 catalog. In Go, use `WithS3Source(ctx, S3Source{Bucket: bucket, ManifestKey: key, ManifestSHA256: digest})`.
 
+### Load a directory from GitLab
+
+In a GitLab CI job, pin the source to the commit being built:
+
+```sh
+gomigrate lint --driver postgres --gitlab-source "${CI_PROJECT_PATH}@${CI_COMMIT_SHA}:migrations"
+```
+
+The CLI defaults to GitLab.com. Repository discovery uses keyset pagination,
+available in GitLab 17.1 and later. On a self-managed instance, set
+`GOMIGRATE_GITLAB_URL` to its HTTPS base URL. For private projects, supply a
+read-only API token through `GOMIGRATE_GITLAB_TOKEN` for that instance.
+The Go entry point is `WithGitLabSource(ctx, GitLabSource{Project: project, Commit: sha, Dir: dir})`.
+The loader reads the repository tree at the specified commit and checks the
+downloaded SQL against the Git blob IDs.
+
 ## Migration files
 
 | File | Meaning |
@@ -489,7 +505,7 @@ Global flags:
 | Purpose | Flags |
 |---|---|
 | Connection | `--config`, `--dsn`, `--driver` |
-| Migrations | `--dir`, `--github-source`, `--s3-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
+| Migrations | `--dir`, `--github-source`, `--s3-source`, `--gitlab-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
 | Output | `-o text\|json` |
 | Logging | `--log-level`, `--log-format` |
 

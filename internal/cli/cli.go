@@ -49,6 +49,7 @@ type globals struct {
 	configPath   string
 	source       *selectedSource
 	githubClient *http.Client
+	gitlabClient *http.Client
 	s3Client     migrate.S3ObjectReader
 	overrides    config.Overrides
 	logLevel     string
@@ -92,7 +93,6 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 // need no global state.
 func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (string, bool)) (*cobra.Command, *globals) {
 	g := &globals{stderr: stderr, getenv: getenv}
-	var githubSpec, s3Spec string
 	root := &cobra.Command{
 		Use:           "gomigrate",
 		Short:         "Versioned SQL and Go migrations for PostgreSQL, MySQL, SQLite, SQL Server, Oracle and Db2",
@@ -100,43 +100,13 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		selected := 0
-		for _, flag := range []string{"github-source", "s3-source", "dir"} {
-			if root.PersistentFlags().Changed(flag) {
-				selected++
-			}
-		}
-		if selected > 1 {
-			return fmt.Errorf("--github-source, --s3-source and --dir are mutually exclusive: %w", migrate.ErrInvalidArgument)
-		}
-		if root.PersistentFlags().Changed("github-source") {
-			src, err := g.parseGitHubSource(githubSpec)
-			if err != nil {
-				return err
-			}
-			g.selectGitHubSource(*src)
-		}
-		if root.PersistentFlags().Changed("s3-source") {
-			src, err := g.parseS3Source(s3Spec)
-			if err != nil {
-				return err
-			}
-			g.selectS3Source(*src)
-		}
-		if cmd.Name() == "init" || cmd.Name() == "create" {
-			return g.requireWritableSource()
-		}
-		return nil
-	}
+	root.PersistentPreRunE = g.registerSourceFlags(root)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
 	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlserver | oracle | db2 (inferred from the DSN when omitted)")
-	pf.StringVar(&githubSpec, "github-source", "", "immutable GitHub SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; token from GOMIGRATE_GITHUB_TOKEN")
-	pf.StringVar(&s3Spec, "s3-source", "", "immutable S3 SQL source s3://BUCKET/path/to/manifest.json#<64-hex-sha256>; credentials from the AWS credential chain")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
 	pf.StringSliceVar(&g.overrides.Contexts, "context", nil, "active contexts for Context-targeted migrations (repeatable)")
