@@ -195,9 +195,14 @@ func resolveDialect(db Database) (*dialect.Dialect, error) {
 // MongoDBDriver identifies native MongoDB command catalogs in configuration.
 const MongoDBDriver = "mongodb"
 
+// ClickHouseDriver selects self-managed ClickHouse DDL inspection.
+const ClickHouseDriver = "clickhouse"
+
 func inferDriver(dsn string) string {
 	lower := strings.ToLower(dsn)
 	switch {
+	case strings.HasPrefix(lower, "clickhouse://"):
+		return ClickHouseDriver
 	case strings.HasPrefix(lower, "mongodb://"), strings.HasPrefix(lower, "mongodb+srv://"):
 		return MongoDBDriver
 	case strings.HasPrefix(lower, "postgres://"), strings.HasPrefix(lower, "postgresql://"):

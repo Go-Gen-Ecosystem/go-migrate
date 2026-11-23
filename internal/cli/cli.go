@@ -122,7 +122,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	root.AddCommand(
 		newInitCmd(g), newCreateCmd(g), newUpCmd(g), newDownCmd(g), newRedoCmd(g),
 		newStatusCmd(g), newValidateCmd(g), newRepairCmd(g), newMarkAppliedCmd(g),
-		newBaselineCmd(g), newTagCmd(g), newLintCmd(g), newMCPCmd(g, version), newBootstrapCmd(g),
+		newBaselineCmd(g), newTagCmd(g), newLintCmd(g), newMCPCmd(g, version), newBootstrapCmd(g), newInspectDDLCmd(g),
 	)
 	return root, g
 }

@@ -401,6 +401,27 @@ Supporting rules:
 - **Preconditions:** `HALT` fails the run, `MARK_RAN` records the migration without running it, and `CONTINUE` leaves it pending. Plans flag such migrations as `conditional`.
 - **Callbacks** appear in `--sql` plans (they run even when nothing is pending), are covered by the plan ID and are linted.
 
+## Inspect a ClickHouse distributed DDL entry
+
+With a self-managed ClickHouse cluster backed by Keeper, the CLI can inspect
+an existing `ON CLUSTER` queue entry. Supply its exact entry ID and cluster
+name. The connection needs read access to `system.clusters` and
+`system.distributed_ddl_queue`.
+
+```sh
+# GOMIGRATE_DSN contains a clickhouse:// URI for the inspection server.
+gomigrate inspect-ddl --cluster analytics --entry query-0000000017 --output json
+```
+
+A successful exit requires a `Finished` row with exception code zero for
+every host and port in the observed topology. An incomplete, failed or expired
+entry yields a nonzero exit. The CLI snapshots membership at inspection time.
+Go callers can use `clickhouse.SnapshotCluster` before submitting DDL and
+pass that snapshot to `clickhouse.InspectDDL` afterwards. The report covers
+completion of the queued DDL task. Background mutations can have their own
+completion criteria. Migration execution and ClickHouse Cloud conformance are
+pending. [Distributed DDL queue](https://clickhouse.com/docs/operations/system-tables/distributed_ddl_queue)
+
 ## SQLite driver selection
 
 `sqlite` and its `sqlite3` alias use the pure-Go driver in the CLI. A build

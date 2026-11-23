@@ -57,6 +57,9 @@ func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use
 	if err := cfg.Database.resolve(o, explicit, lookup, use); err != nil {
 		return err
 	}
+	if use == ForDatabase {
+		return nil
+	}
 	return cfg.Migrations.resolve(o, lookup, use)
 }
 
@@ -93,6 +96,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	db.DSN, err = dsn.expand(lookup)
 	if err != nil {
 		return err
+	}
+	if db.Driver == "" {
+		db.Driver = inferDriver(db.DSN)
 	}
 	for _, field := range []*string{&db.Host, &db.Name, &db.User, &db.Password, &db.SSLMode} {
 		if err := expandString(field, "", lookup); err != nil {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
@@ -48,6 +49,10 @@ var cliCodes = []struct {
 	{errConfirmationRequired, "confirmation_required"},
 	{errOperatorApprovalRequired, "operator_approval_required"},
 	{errLintBlocked, "lint_blocked"},
+	{errDDLUnconfirmed, "ddl_unconfirmed"},
+	{clickhouse.ErrInvalidInput, "invalid_argument"},
+	{clickhouse.ErrTopology, "clickhouse_topology_unavailable"},
+	{clickhouse.ErrRead, "clickhouse_metadata_unavailable"},
 	{errDirectiveNotAllowed, "directive_not_allowed"},
 	{config.ErrNoDatabase, "no_database"},
 	{errNoMigrationsDir, "no_migrations_dir"},

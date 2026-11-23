@@ -87,6 +87,7 @@ const (
 	ForConnection Use = iota // online migration commands
 	ForLint                  // offline SQL analysis, including MCP create
 	ForCreate                // CLI create only needs the migration directory
+	ForDatabase              // read-only server diagnostics need only database settings
 )
 
 // Load reads a config, applies overrides, and expands the YAML values needed
