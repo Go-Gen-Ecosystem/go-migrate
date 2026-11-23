@@ -4,15 +4,9 @@
 package migrate
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
-	"io/fs"
-	"path"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -52,7 +46,7 @@ func WithS3Source(ctx context.Context, src S3Source) Option {
 	return withCatalogSource(ctx, src)
 }
 
-const s3MaxManifestBytes = 8 << 20
+const s3MaxManifestBytes = objectMaxManifestBytes
 
 func (s S3Source) walk(ctx context.Context, visit func(string, []byte, error) error) error {
 	if ctx == nil {
@@ -85,14 +79,9 @@ func (s S3Source) walk(ctx context.Context, visit func(string, []byte, error) er
 	if err != nil {
 		return err
 	}
-	prefix := ""
-	if parent := path.Dir(s.ManifestKey); parent != "." {
-		prefix = parent + "/"
-	}
-	for _, entry := range entries {
-		if len(prefix)+len(entry.file.Path) > 1024 {
-			return errors.New("s3 source: SQL object key exceeds 1024 bytes")
-		}
+	prefix, err := objectManifestPrefix(s.ManifestKey, entries, "s3 source")
+	if err != nil {
+		return err
 	}
 	return walkRemoteResults(ctx, len(entries), concurrency, func(ctx context.Context, i int) ([]byte, error) {
 		entry := entries[i]
@@ -105,14 +94,7 @@ func (s S3Source) walk(ctx context.Context, visit func(string, []byte, error) er
 		if output.ContentLength != nil {
 			length = *output.ContentLength
 		}
-		data, err := readExactBody(ctx, output.Body, length, entry.file.Size, "s3 source", "manifest")
-		if err != nil {
-			return nil, err
-		}
-		if sha256.Sum256(data) != entry.hash {
-			return nil, errors.New("s3 source: SHA-256 does not match manifest")
-		}
-		return data, nil
+		return readVerifiedObject(ctx, output.Body, length, entry, "s3 source")
 	}, func(i int, data []byte, err error) error {
 		return visit(entries[i].file.Path, data, err)
 	})
@@ -129,21 +111,7 @@ func (s S3Source) validate() ([sha256.Size]byte, error) {
 	if !validBucket {
 		return hash, errors.New("s3 source: Bucket must be an ordinary S3 bucket name")
 	}
-	if !fs.ValidPath(s.ManifestKey) || s.ManifestKey == "." || len(s.ManifestKey) > 1024 || strings.ContainsAny(s.ManifestKey, "\\%?#:\x00\r\n") {
-		return hash, errors.New("s3 source: ManifestKey must be a safe relative object key")
-	}
-	for component := range strings.SplitSeq(s.ManifestKey, "/") {
-		if strings.HasPrefix(component, ".") {
-			return hash, errors.New("s3 source: ManifestKey must not contain hidden components")
-		}
-	}
-	if len(s.ManifestSHA256) != sha256.Size*2 {
-		return hash, errors.New("s3 source: ManifestSHA256 must be a full SHA-256 hexadecimal digest")
-	}
-	if _, err := hex.Decode(hash[:], []byte(s.ManifestSHA256)); err != nil {
-		return hash, errors.New("s3 source: ManifestSHA256 must be a full SHA-256 hexadecimal digest")
-	}
-	return hash, nil
+	return validateObjectManifestIdentity(s.ManifestKey, s.ManifestSHA256, "s3 source")
 }
 
 func getS3Object(ctx context.Context, client S3ObjectReader, bucket, key string) (*s3.GetObjectOutput, error) {
@@ -163,82 +131,12 @@ func (s S3Source) readManifest(ctx context.Context, client S3ObjectReader, hash 
 		return nil, err
 	}
 	defer func() { _ = output.Body.Close() }()
-	if output.ContentLength != nil && (*output.ContentLength < 0 || *output.ContentLength > s3MaxManifestBytes) {
-		return nil, errors.New("s3 source: manifest exceeds metadata byte limit or has invalid size")
-	}
-	data, err := io.ReadAll(io.LimitReader(output.Body, s3MaxManifestBytes+1))
-	if err != nil {
-		return nil, sourceReadError(ctx, err, "s3 source")
-	}
-	if len(data) > s3MaxManifestBytes {
-		return nil, errors.New("s3 source: manifest exceeds metadata byte limit")
-	}
-	if output.ContentLength != nil && *output.ContentLength != int64(len(data)) {
-		return nil, errors.New("s3 source: manifest length does not match response")
-	}
-	if sha256.Sum256(data) != hash {
-		return nil, errors.New("s3 source: manifest SHA-256 does not match approved digest")
-	}
-	return data, nil
+	return readObjectManifest(ctx, output.Body, output.ContentLength, hash, "s3 source")
 }
 
 // Strict, bounded decoding distinguishes a declared zero-byte file from a
 // missing size and prevents duplicate fields from changing the approved entry.
 func decodeS3Manifest(data []byte) ([]RemoteFile, error) {
-	invalid := errors.New("s3 source: invalid or incomplete JSON manifest")
-	d := json.NewDecoder(bytes.NewReader(data))
-	opening, err := d.Token()
-	if err != nil || opening != json.Delim('[') {
-		return nil, invalid
-	}
-	var files []RemoteFile
-	for d.More() {
-		if len(files) >= remoteMaxFiles {
-			return nil, errors.New("s3 source: manifest exceeds 10000 files")
-		}
-		opening, err := d.Token()
-		if err != nil || opening != json.Delim('{') {
-			return nil, invalid
-		}
-		var file RemoteFile
-		seen := make(map[string]bool, 3)
-		for d.More() {
-			key, err := d.Token()
-			name, ok := key.(string)
-			name = strings.ToLower(name)
-			if err != nil || !ok || seen[name] {
-				return nil, invalid
-			}
-			seen[name] = true
-			switch name {
-			case "path":
-				err = d.Decode(&file.Path)
-			case "size":
-				var size *int64
-				err = d.Decode(&size)
-				if size == nil {
-					return nil, invalid
-				}
-				file.Size = *size
-			case "sha256":
-				err = d.Decode(&file.SHA256)
-			default:
-				return nil, invalid
-			}
-			if err != nil {
-				return nil, invalid
-			}
-		}
-		if closing, err := d.Token(); err != nil || closing != json.Delim('}') || len(seen) != 3 {
-			return nil, invalid
-		}
-		files = append(files, file)
-	}
-	if closing, err := d.Token(); err != nil || closing != json.Delim(']') || len(files) == 0 {
-		return nil, invalid
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return nil, invalid
-	}
-	return files, nil
+	files, _, err := decodeObjectManifest(data, "s3 source", false)
+	return files, err
 }

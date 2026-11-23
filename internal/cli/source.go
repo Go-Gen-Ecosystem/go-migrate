@@ -32,6 +32,12 @@ func (g *globals) selectS3Source(src migrate.S3Source) {
 	}
 }
 
+func (g *globals) selectGCSSource(src migrate.GCSSource) {
+	g.source = &selectedSource{
+		option: func(ctx context.Context) migrate.Option { return migrate.WithGCSSource(ctx, src) },
+	}
+}
+
 func (g *globals) selectGitLabSource(src migrate.GitLabSource) {
 	g.source = &selectedSource{
 		option:         func(ctx context.Context) migrate.Option { return migrate.WithGitLabSource(ctx, src) },
@@ -58,6 +64,7 @@ func (g *globals) registerSourceFlags(root *cobra.Command) func(*cobra.Command, 
 		{name: "github-source", usage: "immutable GitHub SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; token from GOMIGRATE_GITHUB_TOKEN", selectSource: selectParsedSource(g.parseGitHubSource, g.selectGitHubSource)},
 		{name: "github-enterprise-source", usage: "immutable GitHub Enterprise Server SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; requires GOMIGRATE_GHES_URL; token from GOMIGRATE_GHES_TOKEN", selectSource: selectParsedSource(g.parseGitHubEnterpriseSource, g.selectGitHubSource)},
 		{name: "s3-source", usage: "immutable S3 SQL source s3://BUCKET/path/to/manifest.json#<64-hex-sha256>; credentials from the AWS credential chain", selectSource: selectParsedSource(g.parseS3Source, g.selectS3Source)},
+		{name: "gcs-source", usage: "immutable Google Cloud Storage SQL source gs://BUCKET/path/to/manifest.json?generation=<positive-int64>#<64-hex-sha256>; credentials from Google ADC", selectSource: selectParsedSource(g.parseGCSSource, g.selectGCSSource)},
 		{name: "gitlab-source", usage: "immutable GitLab SQL source group[/subgroup]/project@<full-40-hex-commit>[:directory]; instance and token from GOMIGRATE_GITLAB_URL and GOMIGRATE_GITLAB_TOKEN", selectSource: selectParsedSource(g.parseGitLabSource, g.selectGitLabSource)},
 	}
 	names := make([]string, 1, 1+len(flags))

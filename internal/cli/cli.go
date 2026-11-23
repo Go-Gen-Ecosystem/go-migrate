@@ -50,6 +50,7 @@ type globals struct {
 	source       *selectedSource
 	githubClient *http.Client
 	gitlabClient *http.Client
+	gcsClient    *http.Client
 	s3Client     migrate.S3ObjectReader
 	overrides    config.Overrides
 	logLevel     string

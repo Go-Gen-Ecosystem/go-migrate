@@ -233,6 +233,26 @@ The Go entry point is `WithGitLabSource(ctx, GitLabSource{Project: project, Comm
 The loader reads the repository tree at the specified commit and checks the
 downloaded SQL against the Git blob IDs.
 
+### Load a release from Google Cloud Storage
+
+Store the manifest and its SQL files in the same bucket. Pin the manifest in
+your deployment configuration by its object generation and SHA-256 digest.
+Each manifest entry also identifies the generation of its SQL object. Write
+the generation as a quoted decimal string to preserve all its digits in JSON.
+
+```json
+[{"path":"0001_create_users.sql","size":320,"sha256":"52409cedfba58e3c1bfd89c700dcd75d834e46e9a8a33fdf30fa5bc385878154","generation":"1700000000000001"}]
+```
+
+```sh
+gomigrate lint --driver postgres --gcs-source "gs://my-release-bucket/releases/v1/manifest.json?generation=${MANIFEST_GENERATION}#${MANIFEST_SHA256}"
+```
+
+The CLI uses Google Application Default Credentials. The workload needs
+`storage.objects.get` for the manifest and its SQL objects. Keep the pinned
+generations available for as long as deployments need to load the release.
+In Go, use `WithGCSSource(ctx, GCSSource{Bucket: bucket, ManifestKey: key, ManifestGeneration: generation, ManifestSHA256: digest})`.
+
 ## Migration files
 
 | File | Meaning |
@@ -517,7 +537,7 @@ Global flags:
 | Purpose | Flags |
 |---|---|
 | Connection | `--config`, `--dsn`, `--driver` |
-| Migrations | `--dir`, `--github-source`, `--github-enterprise-source`, `--s3-source`, `--gitlab-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
+| Migrations | `--dir`, `--github-source`, `--github-enterprise-source`, `--s3-source`, `--gitlab-source`, `--gcs-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
 | Output | `-o text\|json` |
 | Logging | `--log-level`, `--log-format` |
 
