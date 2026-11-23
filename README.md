@@ -838,10 +838,12 @@ search path cannot change a column's type. `INT`, `INT4` and `INTEGER`
 produce the same checksum. Changing the column to `BIGINT` changes it.
 
 The catalog leaves key distribution at the YSQL default. Explicit sharding,
-split points and placement clauses are outside this grammar. Compiling a
-catalog does not establish that its DDL can commit atomically with history.
-YugabyteDB documents transaction-block DDL as an early-access option that
-is disabled by default. [YSQL transactional DDL](https://docs.yugabyte.com/stable/architecture/transactions/transactional-ddl/)
+split points and placement clauses are outside this grammar. The PostgreSQL
+executor refuses YSQL sessions before writing history. On YugabyteDB
+2026.1.3.0 with default settings, rolling back a transaction containing an
+INSERT and a CREATE removed the row and left the table in place. YugabyteDB
+documents transaction-block DDL as an early-access option that is disabled
+by default. [YSQL transactional DDL](https://docs.yugabyte.com/stable/architecture/transactions/transactional-ddl/)
 
 ## CockroachDB table catalogs
 

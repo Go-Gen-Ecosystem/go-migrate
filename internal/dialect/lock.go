@@ -191,11 +191,14 @@ func poll(ctx context.Context, once bool, try tryFunc) error {
 }
 
 const postgresLockQuery = `SELECT pg_catalog.pg_try_advisory_lock($1)
-  WHERE pg_catalog.version() NOT LIKE 'CockroachDB %'`
+  WHERE pg_catalog.version() NOT LIKE 'CockroachDB %'
+    AND pg_catalog.version() NOT LIKE 'PostgreSQL %-YB-%'`
 
 // postgresLock uses a session-level advisory lock. PostgreSQL releases it if
-// the session dies. CockroachDB's compatibility function silently succeeds
-// without acquiring a lock, so the filter excludes it before invocation.
+// the session dies. The pinned server predicate excludes compatibility engines
+// whose execution contract differs: CockroachDB's function can be a no-op and
+// YSQL's default DDL does not share PostgreSQL's transaction boundary. This is
+// an execution-contract check, irrespective of advisory-lock availability.
 func (*Dialect) postgresLock(ctx context.Context, conn *sql.Conn, table Table, once bool) (*Lock, error) {
 	id := advisoryID(LockKey(table))
 	return sessionLock(ctx, conn, once,
@@ -203,7 +206,7 @@ func (*Dialect) postgresLock(ctx context.Context, conn *sql.Conn, table Table, o
 			var ok bool
 			err := conn.QueryRowContext(ctx, postgresLockQuery, id).Scan(&ok)
 			if errors.Is(err, sql.ErrNoRows) {
-				return false, fmt.Errorf("%w: the PostgreSQL session lock is unavailable on this database platform", ErrUnsupported)
+				return false, fmt.Errorf("%w: the PostgreSQL execution contract is unavailable on this database platform", ErrUnsupported)
 			}
 			return ok, err
 		},

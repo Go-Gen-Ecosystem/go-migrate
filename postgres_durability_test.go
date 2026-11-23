@@ -86,10 +86,21 @@ func TestPostgresRunnerRejectsCockroachSessionBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestPostgresRunnerRejectsYSQLBeforeWriting(t *testing.T) {
+	f := &postgresProbeFixture{ysql: true}
+	db := sql.OpenDB(f)
+	t.Cleanup(func() { _ = db.Close() })
+	m := newPostgresNoTx(t, db, "1_probe.sql", "-- +migrate Up notransaction\nSELECT 42;")
+	result, err := m.Up(t.Context())
+	if !errors.Is(err, ErrUnsupportedDialect) || len(result.Applied) != 0 || f.execCount != 0 || !strings.Contains(err.Error(), "PostgreSQL execution contract") {
+		t.Fatalf("Up = %+v, %v after %d Exec calls", result, err, f.execCount)
+	}
+}
+
 type postgresProbeFixture struct {
 	driver.Conn                     // No prepared statements or Go-managed transactions in these scripts.
 	inTx, marker, completed, ranSQL bool
-	cockroach                       bool
+	cockroach, ysql                 bool
 	execCount                       int
 	value                           string
 	cancel, cancelDuringFinalize    context.CancelFunc
@@ -105,9 +116,11 @@ func (f *postgresProbeFixture) QueryContext(_ context.Context, q string, args []
 	case q == "SELECT current_schema()":
 		value = "public"
 	case strings.Contains(q, "pg_try_advisory_lock("):
-		// CockroachDB's compatibility function returns true to every caller.
-		// A server-version predicate removes the row before the function runs.
-		if f.cockroach && strings.Contains(q, "pg_catalog.version() NOT LIKE 'CockroachDB %'") {
+		// A compatibility server may return a successful advisory lock while its
+		// transaction contract remains incompatible. The production version
+		// predicate must remove the row before any migration write.
+		if f.cockroach && strings.Contains(q, "pg_catalog.version() NOT LIKE 'CockroachDB %'") ||
+			f.ysql && strings.Contains(q, "pg_catalog.version() NOT LIKE 'PostgreSQL %-YB-%'") {
 			return &postgresValueRow{}, nil
 		}
 		value = true
