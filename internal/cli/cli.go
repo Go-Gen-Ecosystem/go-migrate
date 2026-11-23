@@ -46,18 +46,19 @@ var errNoMigrationsDir = errors.New("migrations directory not found (run `gomigr
 
 // globals holds the persistent flags shared by every command.
 type globals struct {
-	configPath   string
-	source       *selectedSource
-	githubClient *http.Client
-	gitlabClient *http.Client
-	gcsClient    *http.Client
-	s3Client     migrate.S3ObjectReader
-	overrides    config.Overrides
-	logLevel     string
-	logFormat    string
-	output       string
-	stderr       io.Writer
-	getenv       func(string) (string, bool)
+	configPath      string
+	source          *selectedSource
+	githubClient    *http.Client
+	gitlabClient    *http.Client
+	gcsClient       *http.Client
+	bitbucketClient *http.Client
+	s3Client        migrate.S3ObjectReader
+	overrides       config.Overrides
+	logLevel        string
+	logFormat       string
+	output          string
+	stderr          io.Writer
+	getenv          func(string) (string, bool)
 }
 
 func (g *globals) json() bool { return strings.EqualFold(g.output, "json") }

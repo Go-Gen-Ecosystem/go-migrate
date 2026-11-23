@@ -5,9 +5,7 @@ package cli
 
 import (
 	"fmt"
-	"io/fs"
 	"regexp"
-	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 )
@@ -35,20 +33,15 @@ func (g *globals) parseGitHubEnterpriseSource(spec string) (*migrate.GitHubSourc
 }
 
 func (g *globals) parseGitHubSourceFor(spec, flag, tokenEnv string) (*migrate.GitHubSource, error) {
-	parts := githubSourceSpec.FindStringSubmatch(spec)
-	if parts == nil || parts[2] == "." || parts[2] == ".." {
-		// Do not echo the supplied value: malformed URL credentials could contain a secret.
-		return nil, fmt.Errorf("%s requires OWNER/REPO@<full-40-hex-commit>[:directory]: %w", flag, migrate.ErrInvalidArgument)
-	}
-	dir := parts[4]
-	if dir != "" && (!fs.ValidPath(dir) || strings.ContainsAny(dir, `\:`)) {
-		return nil, fmt.Errorf("%s directory must be a relative slash-separated path without traversal: %w", flag, migrate.ErrInvalidArgument)
+	parsed, err := parsePinnedRepository(spec, flag, "OWNER/REPO", githubSourceSpec)
+	if err != nil {
+		return nil, err
 	}
 	token := ""
 	if g.getenv != nil {
 		token, _ = g.getenv(tokenEnv)
 	}
-	return &migrate.GitHubSource{Owner: parts[1], Repository: parts[2], Commit: parts[3], Dir: dir, Token: token, Client: g.githubClient}, nil
+	return &migrate.GitHubSource{Owner: parsed.namespace, Repository: parsed.repository, Commit: parsed.commit, Dir: parsed.dir, Token: token, Client: g.githubClient}, nil
 }
 
 func (g *globals) requireWritableSource() error {

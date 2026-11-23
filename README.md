@@ -253,6 +253,23 @@ The CLI uses Google Application Default Credentials. The workload needs
 generations available for as long as deployments need to load the release.
 In Go, use `WithGCSSource(ctx, GCSSource{Bucket: bucket, ManifestKey: key, ManifestGeneration: generation, ManifestSHA256: digest})`.
 
+### Load a directory from Bitbucket Cloud
+
+Pin the repository to the full commit SHA. In Bitbucket Pipelines, use the
+commit and repository identifiers supplied to the build:
+
+```sh
+gomigrate lint --driver postgres --bitbucket-source "${BITBUCKET_REPO_FULL_NAME}@${BITBUCKET_COMMIT}:migrations"
+```
+
+For private repositories, set `GOMIGRATE_BITBUCKET_TOKEN` to a repository
+access token with repository read permission or an API token scoped to
+`read:repository:bitbucket`. In Go, use `WithBitbucketSource(ctx, BitbucketSource{Workspace: workspace, Repository: repo, Commit: sha, Dir: dir, Token: token})`.
+The loader checks the commit and file sizes reported by Bitbucket Cloud and
+reads each file from that commit. The authenticated Bitbucket API supplies the
+binding between a repository path and its contents. Git LFS files that require
+a redirect and repository links are rejected during loading.
+
 ## Migration files
 
 | File | Meaning |
@@ -537,7 +554,7 @@ Global flags:
 | Purpose | Flags |
 |---|---|
 | Connection | `--config`, `--dsn`, `--driver` |
-| Migrations | `--dir`, `--github-source`, `--github-enterprise-source`, `--s3-source`, `--gitlab-source`, `--gcs-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
+| Migrations | `--dir`, `--github-source`, `--github-enterprise-source`, `--s3-source`, `--gitlab-source`, `--gcs-source`, `--bitbucket-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
 | Output | `-o text\|json` |
 | Logging | `--log-level`, `--log-format` |
 
