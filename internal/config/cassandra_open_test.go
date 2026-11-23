@@ -233,6 +233,103 @@ func TestOpenCassandraCancellationClosesStartupConnection(t *testing.T) {
 	}
 }
 
+// Model a deadline whose timer callback has not yet delivered Done/Err. The
+// standard driver's own handshake timer can expire in precisely this window.
+type cassandraDelayedDeadline struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c cassandraDelayedDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestCassandraStartupCannotDetachPastDeadline(t *testing.T) {
+	c := cassandraConnection{host: "127.0.0.1", port: 9042, timeout: time.Second}
+	d := newCassandraDialer(c, []string{c.host})
+	local, peer := net.Pipe()
+	t.Cleanup(func() {
+		d.abort()
+		_ = local.Close()
+		_ = peer.Close()
+	})
+	d.connections[local] = struct{}{}
+	ctx := cassandraDelayedDeadline{Context: context.Background(), deadline: time.Now().Add(-time.Second)}
+	if d.detach(ctx) {
+		t.Fatal("expired startup detached and returned live connections")
+	}
+	d.abort()
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	var data [1]byte
+	if _, err := peer.Read(data[:]); !errors.Is(err, io.EOF) {
+		t.Fatalf("expired startup socket was not closed: %v", err)
+	}
+}
+
+func TestOpenCassandraClassifiesElapsedDeadlineBeforeNotification(t *testing.T) {
+	for _, elapsed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(elapsed), func(t *testing.T) {
+			listener := cassandraTestListener(t)
+			t.Logf("owned Cassandra startup fixture: %s; release after native handshake failure", listener.Addr())
+			deadline := time.Now().Add(30 * time.Second)
+			if elapsed {
+				deadline = time.Now().Add(300 * time.Millisecond)
+			}
+			stop, finished := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(finished)
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				var header [9]byte
+				if _, err := io.ReadFull(conn, header[:]); err != nil {
+					return
+				}
+				if elapsed {
+					timer := time.NewTimer(time.Until(deadline))
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-stop:
+						return
+					}
+				}
+				// EOF ends the driver's handshake; retain the peer read side to
+				// observe that failed startup closes its own socket as well.
+				_ = conn.(*net.TCPConn).CloseWrite()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+			t.Cleanup(func() {
+				close(stop)
+				_ = listener.Close()
+				select {
+				case <-finished:
+				case <-time.After(4 * time.Second):
+					t.Error("owned delayed-deadline handler did not terminate")
+				}
+			})
+			ctx := cassandraDelayedDeadline{Context: context.Background(), deadline: deadline}
+			db := Database{Driver: CassandraDriver, DSN: "cassandra://" + listener.Addr().String() + "/App", ConnectTimeout: 2 * time.Second}
+			session, keyspace, err := OpenCassandra(ctx, db)
+			if session != nil {
+				session.Close()
+			}
+			if session != nil || keyspace != "" || !errors.Is(err, errCassandraConnect) || errors.Is(err, ErrCassandraConfig) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) != elapsed {
+				t.Fatalf("elapsed=%v startup error=%v", elapsed, err)
+			}
+			if !elapsed && err.Error() != errCassandraConnect.Error() {
+				t.Fatalf("early handshake error was not sanitized: %v", err)
+			}
+			select {
+			case <-finished:
+			case <-time.After(time.Second):
+				t.Fatal("failed startup socket remains open")
+			}
+		})
+	}
+}
+
 func cassandraTestListener(t *testing.T) net.Listener {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")

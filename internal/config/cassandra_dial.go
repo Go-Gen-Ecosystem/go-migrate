@@ -109,7 +109,7 @@ func (d *cassandraDialer) abort() {
 func (d *cassandraDialer) detach(ctx context.Context) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.failed || ctx.Err() != nil {
+	if d.failed || cassandraStartupError(ctx) != nil {
 		return false
 	}
 	d.starting = false

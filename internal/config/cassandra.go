@@ -55,21 +55,22 @@ func OpenCassandra(ctx context.Context, db Database) (*gocql.Session, string, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	if err := ctx.Err(); err != nil {
+	if err := cassandraStartupError(ctx); err != nil {
 		return nil, "", errors.Join(errCassandraConnect, err)
 	}
 	seeds, err := cassandraSeeds(ctx, c.host)
 	if err != nil {
-		return nil, "", errors.Join(errCassandraConnect, ctx.Err())
+		return nil, "", errors.Join(errCassandraConnect, cassandraStartupError(ctx))
 	}
 	dialer := newCassandraDialer(c, seeds)
 	stop := context.AfterFunc(ctx, dialer.abort)
 	cfg := cassandraCluster(c, seeds, dialer)
 	session, err := cfg.CreateSession()
 	if err != nil {
+		cause := cassandraStartupError(ctx)
 		stop()
 		dialer.abort()
-		return nil, "", errors.Join(errCassandraConnect, ctx.Err())
+		return nil, "", errors.Join(errCassandraConnect, cause)
 	}
 	// Detach under the same lock used by the cancellation callback. A
 	// canceled startup never returns a live, partially initialized pool.
@@ -78,9 +79,21 @@ func OpenCassandra(ctx context.Context, db Database) (*gocql.Session, string, er
 	if !ready {
 		dialer.abort()
 		session.Close()
-		return nil, "", errors.Join(errCassandraConnect, ctx.Err())
+		return nil, "", errors.Join(errCassandraConnect, cassandraStartupError(ctx))
 	}
 	return session, c.keyspace, nil
+}
+
+func cassandraStartupError(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// A driver deadline can fire before the context timer delivers cancellation.
+	// Check the same budget without reclassifying an earlier connection failure.
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func parseCassandraConnection(db Database) (cassandraConnection, error) {
