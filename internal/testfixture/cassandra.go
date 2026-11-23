@@ -48,6 +48,69 @@ func CassandraAddresses(raw, disposable string) ([]string, error) {
 
 type pinnedCassandraDialer struct{ address string }
 
+type fixtureCQLDialer struct {
+	addresses []string
+	delegate  gocql.Dialer
+}
+
+func (d fixtureCQLDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if !slices.Contains(d.addresses, address) {
+		return nil, errors.New("the CQL driver attempted to leave its fixture endpoints")
+	}
+	return d.delegate.DialContext(ctx, network, address)
+}
+
+func cqlClusterConfig(addresses []string, keyspace string, dialer gocql.Dialer) (*gocql.ClusterConfig, error) {
+	allowed, err := CassandraAddresses(strings.Join(addresses, ","), "1")
+	if err != nil || len(allowed) != 2 {
+		return nil, errors.New("cluster fixture requires two explicit loopback endpoints")
+	}
+	hosts := make([]string, 0, len(allowed))
+	port := 0
+	for _, address := range allowed {
+		host, text, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		n, err := strconv.Atoi(text)
+		if err != nil || port != 0 && port != n {
+			return nil, errors.New("cluster fixture requires a shared native port")
+		}
+		port = n
+		hosts = append(hosts, host)
+	}
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 5 * time.Second}
+	}
+	cfg := gocql.NewCluster(hosts...)
+	cfg.Port, cfg.Keyspace, cfg.NumConns, cfg.ProtoVersion = port, keyspace, 1, 4
+	cfg.Timeout, cfg.ConnectTimeout, cfg.MaxWaitSchemaAgreement = 10*time.Second, 5*time.Second, 15*time.Second
+	cfg.Consistency = gocql.Quorum
+	cfg.RetryPolicy = &gocql.SimpleRetryPolicy{NumRetries: 0}
+	cfg.Metadata.CacheMode = gocql.Disabled
+	cfg.Dialer = fixtureCQLDialer{addresses: allowed, delegate: dialer}
+	cfg.HostFilter = gocql.HostFilterFunc(func(h *gocql.HostInfo) bool {
+		return slices.Contains(allowed, net.JoinHostPort(h.ConnectAddress().String(), strconv.Itoa(h.Port())))
+	})
+	return cfg, nil
+}
+
+// CQLCluster opens a cluster-aware session confined to two explicit loopback
+// endpoints. A supplied dialer retains fault injection behind the same allowlist.
+func CQLCluster(t *testing.T, addresses []string, keyspace string, dialer gocql.Dialer) *gocql.Session {
+	t.Helper()
+	cfg, err := cqlClusterConfig(addresses, keyspace, dialer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := cfg.CreateSession()
+	if err != nil {
+		t.Fatalf("open actual cluster-aware fixture session failed: %v", err)
+	}
+	t.Cleanup(session.Close)
+	return session
+}
+
 func (d pinnedCassandraDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if address != d.address {
 		return nil, errors.New("the CQL driver attempted to leave its pinned fixture node")
@@ -134,6 +197,46 @@ func safeCassandraNamespace(name, owner string) bool {
 // are registered before the first CREATE; unexpected objects retain the namespace.
 func CassandraKeyspace(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, prefix string, replicas int, allowedTables ...string) string {
 	t.Helper()
+	return cqlKeyspace(t, nodes, hostIDs, prefix, replicas, nil, allowedTables...)
+}
+
+// ScyllaKeyspace provisions an owned ScyllaDB 6.2.3 keyspace with an explicit
+// tablet policy. Every node must identify that product before any CREATE.
+func ScyllaKeyspace(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, prefix string, replicas int, tablets bool, allowedTables ...string) string {
+	t.Helper()
+	return cqlKeyspace(t, nodes, hostIDs, prefix, replicas, &tablets, allowedTables...)
+}
+
+func cqlKeyspaceStatement(keyspace string, replicas int, tablets *bool) string {
+	statement := `CREATE KEYSPACE "` + keyspace + `" WITH replication={'class':'NetworkTopologyStrategy','datacenter1':` + strconv.Itoa(replicas) + `} AND durable_writes=true`
+	if tablets != nil {
+		statement += ` AND tablets={'enabled':` + strconv.FormatBool(*tablets) + `}`
+	}
+	return statement
+}
+
+func scyllaFixtureVersion(version string) bool {
+	return strings.HasPrefix(version, "6.2.3-") && len(version) > len("6.2.3-")
+}
+
+func requireScyllaFixture(ctx context.Context, nodes []*gocql.Session) error {
+	versions := make([]string, len(nodes))
+	for i, node := range nodes {
+		if node == nil {
+			return errors.New("missing ScyllaDB fixture observer")
+		}
+		if err := node.Query("SELECT version FROM system.versions WHERE key='local'").ScanContext(ctx, &versions[i]); err != nil || !scyllaFixtureVersion(versions[i]) {
+			return errors.New("fixture requires ScyllaDB 6.2.3 in system.versions on both nodes")
+		}
+	}
+	if len(versions) != 2 || versions[0] != versions[1] {
+		return errors.New("fixture requires two nodes running the same ScyllaDB build")
+	}
+	return nil
+}
+
+func cqlKeyspace(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, prefix string, replicas int, tablets *bool, allowedTables ...string) string {
+	t.Helper()
 	var entropy [16]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
 		t.Fatal(err)
@@ -149,6 +252,11 @@ func CassandraKeyspace(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UU
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
+	if tablets != nil {
+		if err := requireScyllaFixture(ctx, nodes); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i, node := range nodes {
 		host, _, err := cassandraIdentity(ctx, node)
 		if err != nil || host != hostIDs[i] {
@@ -166,10 +274,10 @@ func CassandraKeyspace(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UU
 	created := false
 	t.Cleanup(func() {
 		if created {
-			CassandraCleanup(t, nodes, hostIDs, keyspace, owner, ownerID, allowedTables...)
+			cqlCleanup(t, nodes, hostIDs, keyspace, owner, ownerID, tablets != nil, allowedTables...)
 		}
 	})
-	if err := nodes[0].Query(`CREATE KEYSPACE "` + keyspace + `" WITH replication={'class':'NetworkTopologyStrategy','datacenter1':` + strconv.Itoa(replicas) + `} AND durable_writes=true`).ExecContext(ctx); err != nil {
+	if err := nodes[0].Query(cqlKeyspaceStatement(keyspace, replicas, tablets)).ExecContext(ctx); err != nil {
 		t.Fatal(err)
 	}
 	created = true
@@ -185,6 +293,17 @@ func CassandraKeyspace(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UU
 			}
 			if id != ownerID || comment != owner {
 				return errors.New("the Cassandra fixture ownership differs across nodes")
+			}
+			if tablets != nil {
+				var initial int
+				err := node.Query("SELECT initial_tablets FROM system_schema.scylla_keyspaces WHERE keyspace_name=?", keyspace).ScanContext(attempt, &initial)
+				if *tablets {
+					if err != nil || initial < 0 {
+						return errors.New("enabled Scylla tablet policy is not visible on every node")
+					}
+				} else if !errors.Is(err, gocql.ErrNotFound) {
+					return errors.New("disabled Scylla tablet policy is not visible on every node")
+				}
 			}
 		}
 		return nil
@@ -203,12 +322,23 @@ func cassandraIdentity(ctx context.Context, session *gocql.Session) (gocql.UUID,
 // CassandraCleanup drops only the registered namespace after verifying every physical node, marker and object inventory.
 func CassandraCleanup(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, keyspace, owner string, ownerID gocql.UUID, allowedTables ...string) {
 	t.Helper()
+	cqlCleanup(t, nodes, hostIDs, keyspace, owner, ownerID, false, allowedTables...)
+}
+
+func cqlCleanup(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, keyspace, owner string, ownerID gocql.UUID, scylla bool, allowedTables ...string) {
+	t.Helper()
 	if len(nodes) != 2 || hostIDs[0] == (gocql.UUID{}) || hostIDs[1] == (gocql.UUID{}) || hostIDs[0] == hostIDs[1] || ownerID == (gocql.UUID{}) || !safeCassandraNamespace(keyspace, owner) {
 		t.Errorf("retained Cassandra keyspace: invalid fixture ownership")
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	if scylla {
+		if err := requireScyllaFixture(ctx, nodes); err != nil {
+			t.Errorf("retained Scylla keyspace %s: product identity unavailable/changed", keyspace)
+			return
+		}
+	}
 	for i, node := range nodes {
 		host, _, err := cassandraIdentity(ctx, node)
 		if err != nil || host != hostIDs[i] {

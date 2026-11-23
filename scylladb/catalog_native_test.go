@@ -8,7 +8,6 @@ import (
 	"errors"
 	"maps"
 	"os"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -19,10 +18,8 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/scylladb"
 )
 
-// Run both the author's CQL and the compiler's output on different
-// coordinators. Comparing the two catalogs alone would miss a compiler that
-// silently quotes an invalid identifier and changes what the author wrote.
-func TestScyllaCatalogNativeGrammar(t *testing.T) {
+func scyllaNativeNodes(t *testing.T) ([]string, []*gocql.Session, [2]gocql.UUID) {
+	t.Helper()
 	addresses, err := testfixture.CassandraAddresses(os.Getenv("GOMIGRATE_TEST_SCYLLA_HOSTS"), os.Getenv("GOMIGRATE_TEST_SCYLLA_DISPOSABLE"))
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +27,7 @@ func TestScyllaCatalogNativeGrammar(t *testing.T) {
 	if addresses == nil {
 		t.Skip("requires two explicitly disposable loopback ScyllaDB 6.2 nodes")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var hostIDs [2]gocql.UUID
 	observers := make([]*gocql.Session, 0, len(addresses))
@@ -40,13 +37,19 @@ func TestScyllaCatalogNativeGrammar(t *testing.T) {
 		if err := node.Query("SELECT host_id FROM system.local WHERE key='local'").ScanContext(ctx, &hostIDs[i]); err != nil {
 			t.Fatal(err)
 		}
-		var version string
-		if err := node.Query("SELECT version FROM system.versions WHERE key='local'").ScanContext(ctx, &version); err != nil || !strings.HasPrefix(version, "6.2.") {
-			t.Fatalf("fixture node %d requires ScyllaDB 6.2, observed %q: %v", i+1, version, err)
-		}
 	}
+	return addresses, observers, hostIDs
+}
+
+// Run both the author's CQL and the compiler's output on different
+// coordinators. Comparing the two catalogs alone would miss a compiler that
+// silently quotes an invalid identifier and changes what the author wrote.
+func TestScyllaCatalogNativeGrammar(t *testing.T) {
+	addresses, observers, hostIDs := scyllaNativeNodes(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
 	const table = "CatalogProbe"
-	keyspace := testfixture.CassandraKeyspace(t, observers, hostIDs, "gm_scy_cql_", 2, table)
+	keyspace := testfixture.ScyllaKeyspace(t, observers, hostIDs, "gm_scy_cql_", 2, false, table)
 	const up = `CREATE TABLE "CatalogProbe" (describe uuid, execute int, "replace" varchar, PRIMARY KEY (describe, execute))`
 	const down = `DROP TABLE "CatalogProbe"`
 	files := fstest.MapFS{

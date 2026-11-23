@@ -12,7 +12,6 @@ import (
 	"net"
 	"reflect"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +21,7 @@ import (
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/cqlname"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlroute"
 )
 
 // ErrTopology means that the full physical target cannot be certified.
@@ -48,10 +48,7 @@ type targetSnapshot struct {
 	Durable                                         bool
 }
 
-type nodeRoute struct {
-	ID, Address string
-	Port        int
-}
+type nodeRoute = cqlroute.Route
 
 type metadataReader interface {
 	routes() ([]nodeRoute, error)
@@ -280,25 +277,14 @@ func readReplication(rows []map[string]any, keyspace, dc string, members int) (m
 }
 
 func normalizedRoutes(routes []nodeRoute) ([]nodeRoute, error) {
-	if len(routes) == 0 || len(routes) > maxTargetNodes {
+	out, err := cqlroute.Normalize(routes)
+	if err != nil {
 		return nil, ErrTopology
-	}
-	out := slices.Clone(routes)
-	slices.SortFunc(out, func(a, b nodeRoute) int { return strings.Compare(a.ID, b.ID) })
-	addresses := make(map[string]bool, len(out))
-	for i, route := range out {
-		id, ok := canonicalUUID(route.ID)
-		ip := net.ParseIP(route.Address)
-		address := net.JoinHostPort(route.Address, strconv.Itoa(route.Port))
-		if !ok || id != route.ID || !usableAddress(ip) || ip.String() != route.Address || route.Port < 1 || route.Port > 65535 || i > 0 && out[i-1].ID == route.ID || addresses[address] {
-			return nil, ErrTopology
-		}
-		addresses[address] = true
 	}
 	return out, nil
 }
 
-func usableAddress(ip net.IP) bool { return ip != nil && !ip.IsUnspecified() && !ip.IsMulticast() }
+func usableAddress(ip net.IP) bool { return cqlroute.UsableIP(ip) }
 
 func validKeyspace(name string) bool { return cqlname.ValidKeyspace(name) }
 

@@ -6,11 +6,8 @@ package cassandra_test
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -79,39 +76,11 @@ func (f runnerCQLFixture) keyspaceRF(t *testing.T, replicas int) string {
 
 func runnerCQLSession(t *testing.T, f runnerCQLFixture, keyspace string, routes *nativeCQLRoutes) *gocql.Session {
 	t.Helper()
-	hosts := make([]string, 0, len(f.addresses))
-	port := 0
-	for _, address := range f.addresses {
-		host, text, err := net.SplitHostPort(address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n, err := strconv.Atoi(text)
-		if err != nil || port != 0 && port != n {
-			t.Fatal("cluster fixture requires a shared native port")
-		}
-		port = n
-		hosts = append(hosts, host)
+	var dialer gocql.Dialer
+	if routes != nil {
+		dialer = routes
 	}
-	if routes == nil {
-		routes = nativeCQLNewRoutes(f.addresses)
-	}
-	cfg := gocql.NewCluster(hosts...)
-	cfg.Port, cfg.Keyspace, cfg.NumConns, cfg.ProtoVersion = port, keyspace, 1, 4
-	cfg.Timeout, cfg.ConnectTimeout, cfg.MaxWaitSchemaAgreement = 10*time.Second, 5*time.Second, 15*time.Second
-	cfg.Consistency = gocql.Quorum
-	cfg.RetryPolicy = &gocql.SimpleRetryPolicy{NumRetries: 0}
-	cfg.Metadata.CacheMode = gocql.Disabled
-	cfg.Dialer = routes
-	cfg.HostFilter = gocql.HostFilterFunc(func(h *gocql.HostInfo) bool {
-		return slices.Contains(f.addresses, net.JoinHostPort(h.ConnectAddress().String(), strconv.Itoa(h.Port())))
-	})
-	s, err := cfg.CreateSession()
-	if err != nil {
-		t.Fatalf("open actual cluster-aware runner session failed: %v", err)
-	}
-	t.Cleanup(s.Close)
-	return s
+	return testfixture.CQLCluster(t, f.addresses, keyspace, dialer)
 }
 
 type runnerCQLSchemas struct{ Local, Peer [2]gocql.UUID }

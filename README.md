@@ -704,7 +704,16 @@ fmt.Println(statement.CQL)
 ```
 
 The compiler applies ScyllaDB's identifier rules and preserves the order of
-partition and clustering keys. The Go API currently covers catalog authoring.
+partition and clustering keys.
+
+Call `scylladb.InspectKeyspace(ctx, session, keyspace)` with a cluster-aware
+GoCQL v2 session to inspect a live keyspace. The result reports the physical
+members, replication factor and target identity. Inspection requires a durable
+vnode keyspace using `NetworkTopologyStrategy` in a single datacenter.
+Each member must agree on the schema and Group 0 membership. The call reads
+metadata. Recreating a keyspace with the same name and replication settings
+on the same unchanged cluster can produce the same target fingerprint.
+Migration execution and history on ScyllaDB are pending.
 
 ## CockroachDB table catalogs
 
