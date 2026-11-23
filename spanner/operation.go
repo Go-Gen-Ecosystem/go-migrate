@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package spanner compiles versioned GoogleSQL table migrations and inspects
-// named Spanner database DDL operations.
+// Package spanner compiles and executes approved GoogleSQL table migrations.
+// It uses named Spanner DDL operations to reconcile interrupted executions.
 package spanner
 
 import (

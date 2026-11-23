@@ -22,7 +22,10 @@ type catalogEntry struct {
 
 // Catalog privately retains ordered versioned GoogleSQL table definitions.
 // It validates local source only; it does not prove physical table ownership.
-type Catalog struct{ entries []catalogEntry }
+type Catalog struct {
+	entries []catalogEntry
+	mode    OwnershipMode
+}
 
 var numericVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*$`)
 
@@ -35,9 +38,21 @@ var numericVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*$`)
 // and 128-byte ASCII identifiers. Hidden paths/ancillary files are ignored;
 // other native formats and executable migration directives are rejected.
 func ParseCatalog(fsys fs.FS) (*Catalog, error) {
+	return ParseCatalogWithMode(fsys, Marked)
+}
+
+// ParseCatalogWithMode selects how Up will be rendered for approval. PreserveDDL
+// retains the authored SQL and permanently disables automatic Down for that
+// installation. Both modes use the same checksum of the authored schema.
+func ParseCatalogWithMode(fsys fs.FS, mode OwnershipMode) (*Catalog, error) {
+	if mode != Marked && mode != PreserveDDL {
+		return nil, migrate.ErrInvalidArgument
+	}
 	entries, err := nativecatalog.LoadTables(
 		fsys,
-		func(data []byte) (Statement, error) { return compileStatement(string(data)) },
+		func(data []byte) (Statement, error) {
+			return compileSource(string(data), mode)
+		},
 		func(s Statement) (string, bool) { return s.Table, s.isCreate },
 		Statement.canonicalSQL,
 		func(metadata migrate.Migration, up, down Statement) catalogEntry {
@@ -55,7 +70,7 @@ func ParseCatalog(fsys fs.FS) (*Catalog, error) {
 		}
 		tables[key] = true
 	}
-	return &Catalog{entries: entries}, nil
+	return &Catalog{entries: entries, mode: mode}, nil
 }
 
 // Migrations returns independent metadata in numeric version order.

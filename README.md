@@ -761,6 +761,35 @@ Up SQL, including column order, lengths, nullability and key direction.
 `catalog.Statement("1", migrate.Up)` returns a statement whose `SQL()`
 method renders that SQL. Compiling a catalog works offline.
 
+For execution, inspect the runner's plan. By default its `SQL` includes
+a named `CHECK` on the first primary-key column. For example, the expression
+`SingerId IS NULL OR SingerId IS NOT NULL` permits both values. The name
+identifies this installation. A marked rollback checks the recorded name,
+expression and table definition before submitting the approved `DROP`.
+Use an exclusive schema-change window for rollback. An administrator can copy
+a marker, and Spanner exposes separate requests for reading schema and
+submitting DDL.
+
+Use `spanner.ParseCatalogWithMode(fsys, spanner.PreserveDDL)` to submit the
+authored CREATE, including its comments and identifier spelling. The runner
+removes file statement separators for the Spanner API. Automatic rollback
+stops at that version even when the next run uses the default mode. Later
+versions installed with markers remain eligible for their own rollback.
+
+Call `spanner.NewRunner(service, database, catalog)` with the full database
+resource name. Run `Initialize` once to create the coordinator, inspect
+`Plan(ctx, migrate.Up)`, then pass its ID to `Execute`. Before submitting DDL,
+the runner records the operation ID and checks that both the pending and
+completed journal records fit its 2 MiB limit. Reserve write access to
+`GoMigrateControl` for the runner. If bootstrap stops after creating the
+control table but before writing its first row, inspect that empty table
+before attempting recovery.
+
+After a lost response, construct a runner with a nil catalog and call
+`InspectClaim`. `Resume` finalizes history only when Spanner reports that
+the named operation committed and the observed schema matches. A missing
+operation leaves the claim pending. SQL files are optional for recovery.
+
 When submitting `UpdateDatabaseDdl`, choose an operation ID and retain the
 exact statements in order. If the response is lost, a Go caller can pass its
 Spanner v1 API client, full database resource, original ID and statements to

@@ -32,13 +32,14 @@ type KeyPart struct {
 }
 
 // Statement is a bounded default-schema CREATE or DROP. SQL reconstructs its
-// canonical form from validated fields, without retaining an executable AST or
-// the original source. This metadata is not an immutable physical table ID.
+// canonical form from validated fields. The preserve-DDL profile also retains
+// the approved source text for Up. This metadata describes schema, not identity.
 type Statement struct {
-	Table      string
-	Columns    []Column
-	PrimaryKey []KeyPart
-	isCreate   bool
+	Table       string
+	Columns     []Column
+	PrimaryKey  []KeyPart
+	isCreate    bool
+	authoredSQL string
 }
 
 const maxTableColumns = 256
@@ -47,6 +48,10 @@ const maxPrimaryKeyColumns = 16
 var errTableStatement = fmt.Errorf("expected one default-schema GoogleSQL scalar CREATE TABLE with trailing PRIMARY KEY or matching DROP TABLE, without directives, expressions, options or conditionals: %w", migrate.ErrInvalidArgument)
 
 func compileStatement(input string) (Statement, error) {
+	return compileSource(input, Marked)
+}
+
+func compileSource(input string, mode OwnershipMode) (Statement, error) {
 	if len(input) > nativecatalog.MaxFileBytes || !utf8.ValidString(input) {
 		return Statement{}, errTableStatement
 	}
@@ -60,8 +65,16 @@ func compileStatement(input string) (Statement, error) {
 	if err != nil || len(ddls) != 1 {
 		return Statement{}, errTableStatement
 	}
+	out, err := compileDDL(ddls[0])
+	if err == nil && out.isCreate && mode == PreserveDDL {
+		out.authoredSQL = submissionText(input)
+	}
+	return out, err
+}
+
+func compileDDL(ddl ast.DDL) (Statement, error) {
 	var out Statement
-	switch node := ddls[0].(type) {
+	switch node := ddl.(type) {
 	case *ast.CreateTable:
 		if node.IfNotExists || len(node.TableConstraints) != 0 || len(node.Synonyms) != 0 || node.Cluster != nil || node.RowDeletionPolicy != nil || node.Options != nil || node.PrimaryKeys == nil {
 			return Statement{}, errTableStatement
@@ -265,6 +278,10 @@ func (s Statement) SQL() (string, error) {
 }
 
 func (s Statement) canonicalSQL() string {
+	return s.render("")
+}
+
+func (s Statement) render(marker string) string {
 	var b strings.Builder
 	if !s.isCreate {
 		return "DROP TABLE `" + s.Table + "`"
@@ -292,6 +309,16 @@ func (s Statement) canonicalSQL() string {
 		if c.NotNull {
 			b.WriteString(" NOT NULL")
 		}
+	}
+	if marker != "" {
+		key := s.PrimaryKey[0].Name
+		b.WriteString(", CONSTRAINT `")
+		b.WriteString(marker)
+		b.WriteString("` CHECK (`")
+		b.WriteString(key)
+		b.WriteString("` IS NULL OR `")
+		b.WriteString(key)
+		b.WriteString("` IS NOT NULL)")
 	}
 	b.WriteString(") PRIMARY KEY (")
 	for i, key := range s.PrimaryKey {
