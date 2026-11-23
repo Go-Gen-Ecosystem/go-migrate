@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: Apache-2.0
+// @author Admilson B. F. Cossa
+
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
+	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+)
+
+type nativeRequest struct {
+	Direction migrate.Direction
+	Target    string
+	Steps     int
+}
+
+// Native backends supply their own validation and execution semantics while the
+// CLI and MCP share target-bound approval and result handling.
+type nativeSession interface {
+	plan(context.Context, nativeRequest) (planJSON, error)
+	run(context.Context, nativeRequest, string) (runJSON, error)
+	status(context.Context) (statusJSON, error)
+	validate(context.Context) error
+	bootstrap(context.Context) error
+	close() error
+}
+
+type nativeProfile struct {
+	name       string
+	sqlPreview bool
+}
+
+var nativeProfiles = map[string]nativeProfile{
+	config.MongoDBDriver:    {name: "MongoDB"},
+	config.ClickHouseDriver: {name: "ClickHouse", sqlPreview: true},
+}
+
+func nativeProfileFor(driver string) (nativeProfile, bool) {
+	profile, ok := nativeProfiles[strings.ToLower(driver)]
+	return profile, ok
+}
+
+func nativeCreateError(driver string) error {
+	profile, ok := nativeProfileFor(driver)
+	if !ok {
+		return nil
+	}
+	if !profile.sqlPreview {
+		return mongoCreateError()
+	}
+	return nil
+}
+
+func nativeDownRequest(driver string, target migrate.DownTarget) (nativeRequest, error) {
+	if target.Tag != "" {
+		profile, _ := nativeProfileFor(driver)
+		return nativeRequest{}, fmt.Errorf("%s native catalogs do not support SQL tags: %w", profile.name, migrate.ErrInvalidArgument)
+	}
+	return nativeRequest{Direction: migrate.Down, Target: target.To, Steps: target.Steps}, nil
+}
+
+func nativePreviewOrRun(ctx context.Context, s *session, request nativeRequest, confirmed bool, planID string) (any, error) {
+	if !confirmed {
+		plan, err := s.native.plan(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		return plan, errConfirmationRequired
+	}
+	result, err := s.native.run(ctx, request, planID)
+	return nativeRunData(result, err), nativeGrantError(err)
+}
+
+// An unresolved native write carries no applied list: an empty list could imply
+// that no effects committed or no durable ClickHouse claim needs recovery.
+func nativeRunData(data runJSON, err error) any {
+	if errors.Is(err, migrate.ErrCommitOutcomeUnknown) || errors.Is(err, migrate.ErrDirty) || errors.Is(err, clickhouse.ErrJournalWriteUnknown) {
+		return nil
+	}
+	return data
+}
+
+func nativeGrantError(err error) error {
+	if errors.Is(err, migrate.ErrApprovalTarget) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return errors.Join(migrate.ErrPlanChanged, err)
+	}
+	return err
+}

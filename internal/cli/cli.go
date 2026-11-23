@@ -109,6 +109,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
 	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb")
+	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
 	pf.StringSliceVar(&g.overrides.Contexts, "context", nil, "active contexts for Context-targeted migrations (repeatable)")
@@ -123,6 +124,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 		newInitCmd(g), newCreateCmd(g), newUpCmd(g), newDownCmd(g), newRedoCmd(g),
 		newStatusCmd(g), newValidateCmd(g), newRepairCmd(g), newMarkAppliedCmd(g),
 		newBaselineCmd(g), newTagCmd(g), newLintCmd(g), newMCPCmd(g, version), newBootstrapCmd(g), newInspectDDLCmd(g),
+		newClickHouseClaimCmd(g, false), newClickHouseClaimCmd(g, true),
 	)
 	return root, g
 }
@@ -131,14 +133,14 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 type session struct {
 	db      *sql.DB
 	m       *migrate.Migrator
-	mongo   *mongoSession
+	native  nativeSession
 	cfg     config.Config
 	dialect string
 }
 
 func (s *session) Close() error {
-	if s.mongo != nil {
-		return s.mongo.close()
+	if s.native != nil {
+		return s.native.close()
 	}
 	return s.db.Close()
 }
@@ -160,15 +162,30 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 	if out := strings.ToLower(g.output); out != "text" && out != "json" {
 		return nil, fmt.Errorf("invalid --output %q (text, json)", g.output)
 	}
-	cfg, err := g.loadConfig(config.ForConnection)
+	use := config.ForConnection
+	if operation == "bootstrap" || operation == "resume" || operation == "inspect-claim" {
+		use = config.ForDatabase
+	}
+	cfg, err := g.loadConfig(use)
 	if err != nil {
 		return nil, err
 	}
-	if isMongoDB(cfg.Database.Driver) {
-		return g.openMongo(ctx, cfg, operation)
+	if operation == "bootstrap" && isMongoDB(cfg.Database.Driver) {
+		// MongoDB bootstrap keeps its existing catalog and option validation.
+		// ClickHouse journal bootstrap and recovery require only database state.
+		cfg, err = g.loadConfig(config.ForConnection)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if operation == "bootstrap" {
-		return nil, fmt.Errorf("bootstrap requires the mongodb driver: %w", migrate.ErrInvalidArgument)
+	switch strings.ToLower(cfg.Database.Driver) {
+	case config.MongoDBDriver:
+		return g.openMongo(ctx, cfg, operation)
+	case config.ClickHouseDriver:
+		return g.openClickHouse(ctx, cfg, operation)
+	}
+	if operation == "bootstrap" || operation == "resume" || operation == "inspect-claim" {
+		return nil, fmt.Errorf("%s requires a supported native driver: %w", operation, migrate.ErrInvalidArgument)
 	}
 	if !g.remoteSource() {
 		if st, err := os.Stat(cfg.Migrations.Dir); err != nil || !st.IsDir() {

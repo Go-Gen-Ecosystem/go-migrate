@@ -167,3 +167,33 @@ func TestStatusReadsDurableClaimAcrossIngressHosts(t *testing.T) {
 		t.Fatalf("completed claim: %+v %v", status, err)
 	}
 }
+
+func TestJournalRecoveryWithoutCatalogPreservesClaimAfterTargetChange(t *testing.T) {
+	f := newJournalFixture(t)
+	j := f.journal(t, 0)
+	if err := j.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fresh := f.journal(t, 1)
+	if err := fresh.Resume(t.Context()); err != nil {
+		t.Fatalf("clean journal: %v", err)
+	}
+	state, err := j.read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := claimRecord("a")
+	if err := j.append(t.Context(), state.Identity, 1, claim); err != nil {
+		t.Fatal(err)
+	}
+	f.changedPort = true
+	writes := f.writes
+	check, err := fresh.InspectClaim(t.Context())
+	if !errors.Is(err, migrate.ErrPlanChanged) || check == nil || check.Token != claim.Token ||
+		check.DDL.State != Unknown || check.DDL.Reason != "topology_changed" {
+		t.Fatalf("expected original claim and changed target: %+v, %v", check, err)
+	}
+	if err := fresh.Resume(t.Context()); !errors.Is(err, migrate.ErrDirty) || f.writes != writes {
+		t.Fatalf("resume after changing target: err=%v writes=%d, want %d", err, f.writes, writes)
+	}
+}

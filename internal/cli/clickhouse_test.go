@@ -40,3 +40,20 @@ func TestInspectDDLRejectsInvalidClusterBeforeConnecting(t *testing.T) {
 		t.Fatalf("unexpected inspection outcome: %s", out)
 	}
 }
+
+func TestClickHouseInitProducesAnOfflineLintableConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
+	out, code := runCLI(t, nil, "-o", "json", "init", "--init-driver", "clickhouse", "--init-dsn", "clickhouse://app:${UNSET_PASSWORD}@node/sales")
+	if code != ExitOK {
+		t.Fatalf("init: %s", out)
+	}
+	write(t, "migrations/001_accounts.sql", "CREATE TABLE sales.accounts ON CLUSTER analytics (id UInt64) ENGINE = MergeTree ORDER BY id")
+	out, code = runCLI(t, nil, "lint", "-o", "json")
+	if code != ExitOK {
+		t.Fatalf("offline lint on generated config: %s", out)
+	}
+	out, code = runCLI(t, nil, "--cluster", "other", "lint", "-o", "json")
+	if code == ExitOK {
+		t.Fatalf("offline lint ignored the configured deployment cluster: %s", out)
+	}
+}

@@ -3,7 +3,10 @@
 
 package config
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 type lookupEnv = func(string) (string, bool)
 
@@ -89,7 +92,20 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		if name == "" {
 			return errCannotInferDriver
 		}
-		*db = Database{Driver: name}
+		offline := Database{Driver: name}
+		if strings.EqualFold(name, ClickHouseDriver) {
+			// The source grammar can also be checked without a configured
+			// database name. Never expand the connection URI for this check.
+			offline.Name, err = dsn.clickHouseLintDatabase(db.Name, lookup)
+			if err != nil {
+				return err
+			}
+			offline.Cluster = db.Cluster
+		}
+		if err := offline.resolveCluster(o.Cluster, lookup); err != nil {
+			return err
+		}
+		*db = offline
 		return nil
 	}
 	db.Driver = name
@@ -100,12 +116,33 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if db.Driver == "" {
 		db.Driver = inferDriver(db.DSN)
 	}
+	if err := db.resolveCluster(o.Cluster, lookup); err != nil {
+		return err
+	}
 	for _, field := range []*string{&db.Host, &db.Name, &db.User, &db.Password, &db.SSLMode} {
 		if err := expandString(field, "", lookup); err != nil {
 			return err
 		}
 	}
 	return expandMap(&db.Params, nil, lookup)
+}
+
+func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if !strings.EqualFold(db.Driver, ClickHouseDriver) {
+		if flag != "" {
+			return errors.New("--cluster requires the ClickHouse driver")
+		}
+		db.Cluster = ""
+		return nil
+	}
+	s := setting{raw: db.Cluster}
+	if value, ok := lookup(EnvClickHouseCluster); ok {
+		s.override(value, fromEnv)
+	}
+	s.override(flag, fromFlag)
+	value, err := s.expand(lookup)
+	db.Cluster = value
+	return err
 }
 
 // lintDriver inspects a literal scheme without looking up credentials embedded

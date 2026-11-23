@@ -295,7 +295,7 @@ func TestNativeMongoPlanPrinterPreservesCommandStrings(t *testing.T) {
 func TestNativeMongoUnknownCommitOmitsAppliedData(t *testing.T) {
 	data := runJSON{Direction: "up", Applied: []migrationJSON{}}
 	err := errors.Join(migrate.ErrCommitOutcomeUnknown, errors.New("transport fixture failure"))
-	wrapped := withData(err, mongoRunData(data, err))
+	wrapped := withData(err, nativeRunData(data, err))
 	env := errEnvelope("up", wrapped)
 	var out bytes.Buffer
 	if encodeErr := encode(&out, env); encodeErr != nil {
@@ -308,7 +308,7 @@ func TestNativeMongoUnknownCommitOmitsAppliedData(t *testing.T) {
 	if _, present := raw["data"]; present {
 		t.Fatalf("unknown outcome implied an applied result: %s", &out)
 	}
-	if !errors.Is(wrapped, migrate.ErrCommitOutcomeUnknown) || mongoRunData(data, errors.New("known failure")) == nil {
+	if !errors.Is(wrapped, migrate.ErrCommitOutcomeUnknown) || nativeRunData(data, errors.New("known failure")) == nil {
 		t.Fatal("known/unknown outcomes were conflated")
 	}
 }

@@ -25,10 +25,15 @@ import (
 // The supplied pool belongs to the caller. All pool endpoints must connect to
 // the same database and Keeper-backed self-managed cluster.
 type Runner struct {
-	db                *sql.DB
-	database, cluster string
-	journal           *Journal
-	files             []migrationFile
+	journal *Journal
+	files   []migrationFile
+}
+
+func (r *Runner) control() *Journal {
+	if r == nil {
+		return nil
+	}
+	return r.journal
 }
 
 // NewRunner loads versioned SQL without modifying the database. keeperPath is
@@ -42,15 +47,12 @@ func NewRunner(db *sql.DB, database, cluster, keeperPath string, migrations fs.F
 	if err != nil {
 		return nil, err
 	}
-	return &Runner{db: db, database: database, cluster: cluster, journal: j, files: files}, nil
+	return &Runner{journal: j, files: files}, nil
 }
 
 // Initialize provisions the shared migration journal. Planning never bootstraps it.
 func (r *Runner) Initialize(ctx context.Context) error {
-	if _, err := r.snapshot(ctx); err != nil {
-		return err
-	}
-	return r.journal.Initialize(ctx)
+	return r.control().Initialize(ctx)
 }
 
 // Plan binds an exact, fully qualified SQL statement to the durable history,
@@ -59,6 +61,7 @@ type Plan struct {
 	ID                     string
 	Direction              migrate.Direction
 	Version, Checksum, SQL string
+	Description, Source    string
 }
 
 type prepared struct {
@@ -91,7 +94,7 @@ func (r *Runner) Execute(ctx context.Context, direction migrate.Direction, planI
 	if p.plan.Version == "" {
 		return p.plan, nil
 	}
-	canonical, err := canonicalSQLHash(ctx, r.db, p.topology, p.plan.SQL)
+	canonical, err := canonicalSQLHash(ctx, r.journal.db, p.topology, p.plan.SQL)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -109,10 +112,10 @@ func (r *Runner) Execute(ctx context.Context, direction migrate.Direction, planI
 		}
 		return Plan{}, err
 	}
-	if err := submitDDL(ctx, r.db, p.topology, rec.Token, p.plan.SQL); err != nil {
+	if err := submitDDL(ctx, r.journal.db, p.topology, rec.Token, p.plan.SQL); err != nil {
 		return Plan{}, dirty(err)
 	}
-	if err := r.awaitCompletion(ctx, p.topology, rec, p.state.Identity, p.state.Revision+2); err != nil {
+	if err := r.journal.awaitCompletion(ctx, p.topology, rec, p.state.Identity, p.state.Revision+2); err != nil {
 		return Plan{}, err
 	}
 	return p.plan, nil
@@ -121,23 +124,31 @@ func (r *Runner) Execute(ctx context.Context, direction migrate.Direction, planI
 // ClaimStatus describes the outstanding step and its per-host completion
 // evidence. InspectClaim returns nil when the journal has no open claim.
 type ClaimStatus struct {
-	Version, Direction, Token string
-	DDL                       DDLReport
+	Version   string    `json:"version"`
+	Direction string    `json:"direction"`
+	Token     string    `json:"token"`
+	DDL       DDLReport `json:"ddl"`
 }
 
 // InspectClaim reads the journal and correlates its outstanding submission
 // with the exact queue entry. It can be called from a fresh process.
 func (r *Runner) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
-	check, _, err := r.inspectClaim(ctx)
+	return r.control().InspectClaim(ctx)
+}
+
+// InspectClaim inspects unresolved work using its persisted submission identity.
+// No migration source is needed to read queue evidence.
+func (j *Journal) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
+	check, _, err := j.inspectClaim(ctx)
 	return check, err
 }
 
-func (r *Runner) inspectClaim(ctx context.Context) (*ClaimStatus, journalState, error) {
-	topology, err := r.snapshot(ctx)
+func (j *Journal) inspectClaim(ctx context.Context) (*ClaimStatus, journalState, error) {
+	topology, err := j.snapshot(ctx)
 	if err != nil {
 		return nil, journalState{}, err
 	}
-	state, err := r.journal.read(ctx)
+	state, err := j.read(ctx)
 	if err != nil {
 		return nil, journalState{}, err
 	}
@@ -147,10 +158,10 @@ func (r *Runner) inspectClaim(ctx context.Context) (*ClaimStatus, journalState, 
 	}
 	check := &ClaimStatus{Version: claim.Version, Direction: claim.Direction, Token: claim.Token}
 	if topologyFingerprint(topology) != state.membershipHash || state.targetHash != claim.TopologyHash {
-		check.DDL = DDLReport{Cluster: r.cluster, State: Unknown, Reason: "topology_changed"}
+		check.DDL = DDLReport{Cluster: j.cluster, State: Unknown, Reason: "topology_changed"}
 		return check, state, dirty(migrate.ErrPlanChanged)
 	}
-	check.DDL, err = inspectSubmission(ctx, r.db, topology, claim.Token, claim.SQLHash)
+	check.DDL, err = inspectSubmission(ctx, j.db, topology, claim.Token, claim.SQLHash)
 	if err != nil {
 		return check, state, dirty(err)
 	}
@@ -161,12 +172,18 @@ func (r *Runner) inspectClaim(ctx context.Context) (*ClaimStatus, journalState, 
 // retained queue entry finished successfully on all of its original targets.
 // It does not dispatch SQL or clear failed, expired or unobserved work.
 func (r *Runner) Resume(ctx context.Context) error {
-	check, state, err := r.inspectClaim(ctx)
+	return r.control().Resume(ctx)
+}
+
+// Resume records a proven completion from the shared journal without loading
+// SQL files. Failed, missing or ambiguous queue evidence retains the claim.
+func (j *Journal) Resume(ctx context.Context) error {
+	check, state, err := j.inspectClaim(ctx)
 	if err != nil || check == nil {
 		return err
 	}
 	claim, _ := outstanding(state)
-	return r.finish(ctx, check.DDL, claim, state.Identity, state.Revision+1)
+	return j.finish(ctx, check.DDL, claim, state.Identity, state.Revision+1)
 }
 
 func outstanding(s journalState) (journalRecord, bool) {
@@ -176,7 +193,7 @@ func outstanding(s journalState) (journalRecord, bool) {
 	return journalRecord{}, false
 }
 
-func (r *Runner) awaitCompletion(ctx context.Context, t Topology, claim journalRecord, identity string, revision uint64) error {
+func (j *Journal) awaitCompletion(ctx context.Context, t Topology, claim journalRecord, identity string, revision uint64) error {
 	// Expiry bounds interactive execution even if the caller supplied no
 	// deadline. A late DDL worker remains discoverable by Resume.
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -184,12 +201,12 @@ func (r *Runner) awaitCompletion(ctx context.Context, t Topology, claim journalR
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		report, err := inspectSubmission(ctx, r.db, t, claim.Token, claim.SQLHash)
+		report, err := inspectSubmission(ctx, j.db, t, claim.Token, claim.SQLHash)
 		if err != nil {
 			return dirty(err)
 		}
 		if report.State != Pending && report.Reason != "submission_not_observed" {
-			return r.finish(ctx, report, claim, identity, revision)
+			return j.finish(ctx, report, claim, identity, revision)
 		}
 		select {
 		case <-ctx.Done():
@@ -199,12 +216,12 @@ func (r *Runner) awaitCompletion(ctx context.Context, t Topology, claim journalR
 	}
 }
 
-func (r *Runner) finish(ctx context.Context, report DDLReport, claim journalRecord, identity string, revision uint64) error {
+func (j *Journal) finish(ctx context.Context, report DDLReport, claim journalRecord, identity string, revision uint64) error {
 	if report.State != Complete {
 		return dirty(fmt.Errorf("distributed DDL %s (%s)", report.State, report.Reason))
 	}
 	claim.Kind = "complete"
-	if err := r.journal.append(ctx, identity, revision, claim); err != nil {
+	if err := j.append(ctx, identity, revision, claim); err != nil {
 		return dirty(err)
 	}
 	return nil
@@ -221,25 +238,29 @@ func (e *claimError) Error() string {
 }
 func (e *claimError) Unwrap() []error { return []error{migrate.ErrDirty, e.cause} }
 
-func (r *Runner) snapshot(ctx context.Context) (Topology, error) {
-	if ctx == nil || r == nil || r.db == nil {
+func (j *Journal) snapshot(ctx context.Context) (Topology, error) {
+	if ctx == nil || j == nil || j.db == nil {
 		return Topology{}, migrate.ErrInvalidArgument
 	}
 	ctx = dispatchValues{ctx}
-	conn, err := r.db.Conn(ctx)
+	conn, err := j.db.Conn(ctx)
 	if err != nil {
 		return Topology{}, readError(ctx, err)
 	}
 	defer func() { _ = conn.Close() }()
+	return j.snapshotOn(ctx, conn)
+}
+
+func (j *Journal) snapshotOn(ctx context.Context, conn *sql.Conn) (Topology, error) {
 	var current string
 	if err := conn.QueryRowContext(ctx, "SELECT currentDatabase() SETTINGS use_query_cache = 0").Scan(&current); err != nil {
 		return Topology{}, readError(ctx, err)
 	}
-	if current != r.database {
+	if current != j.database {
 		return Topology{}, migrate.ErrApprovalTarget
 	}
-	t, err := readTopology(ctx, conn, r.cluster)
-	t.db = r.db
+	t, err := readTopology(ctx, conn, j.cluster)
+	t.db = j.db
 	return t, err
 }
 
@@ -247,7 +268,7 @@ func (r *Runner) prepare(ctx context.Context, direction migrate.Direction) (prep
 	if direction != migrate.Up && direction != migrate.Down {
 		return prepared{}, migrate.ErrInvalidArgument
 	}
-	t, err := r.snapshot(ctx)
+	t, err := r.control().snapshot(ctx)
 	if err != nil {
 		return prepared{}, err
 	}
@@ -259,7 +280,7 @@ func (r *Runner) prepare(ctx context.Context, direction migrate.Direction) (prep
 		return prepared{}, migrate.ErrPlanChanged
 	}
 	targetHash := s.targetHash
-	plan, err := planNext(r.files, s, direction, r.database, targetHash)
+	plan, err := planNext(r.files, s, direction, r.journal.database, targetHash)
 	return prepared{plan, s, t, targetHash}, err
 }
 
@@ -321,7 +342,7 @@ func appliedCount(files []migrationFile, s journalState) (int, error) {
 // DDL. An outstanding claim marks the corresponding migration as dirty even
 // before queue evidence is available.
 func (r *Runner) Status(ctx context.Context) (migrate.Status, error) {
-	if _, err := r.snapshot(ctx); err != nil {
+	if _, err := r.control().snapshot(ctx); err != nil {
 		return migrate.Status{}, err
 	}
 	state, err := r.journal.read(ctx)
@@ -366,12 +387,14 @@ func planNext(files []migrationFile, s journalState, dir migrate.Direction, data
 	case dir == migrate.Up && i < len(files):
 		f := files[i]
 		p.Version, p.Checksum, p.SQL = f.version, f.checksum, f.up
+		p.Description, p.Source = f.description, f.source
 	case dir == migrate.Down && i > 0:
 		f := files[i-1]
 		if f.down == "" {
 			return Plan{}, migrate.ErrIrreversible
 		}
 		p.Version, p.Checksum, p.SQL = f.version, f.checksum, f.down
+		p.Description, p.Source = f.description, f.source
 	}
 	// Without an explicit UUID the ingress server adds a random one when
 	// enqueuing CREATE, so retained SQL could not be matched to the approval.

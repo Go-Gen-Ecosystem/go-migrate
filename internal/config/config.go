@@ -28,9 +28,10 @@ const DefaultPath = ".gomigrate.yaml"
 
 // Environment variables consulted when the corresponding flag is unset.
 const (
-	EnvDSN         = "GOMIGRATE_DSN"
-	EnvDriver      = "GOMIGRATE_DRIVER"
-	EnvDatabaseURL = "DATABASE_URL"
+	EnvDSN               = "GOMIGRATE_DSN"
+	EnvDriver            = "GOMIGRATE_DRIVER"
+	EnvDatabaseURL       = "DATABASE_URL"
+	EnvClickHouseCluster = "GOMIGRATE_CLICKHOUSE_CLUSTER"
 )
 
 // ErrNoDatabase means no DSN or database name was configured anywhere.
@@ -50,6 +51,7 @@ type Database struct {
 	Host           string            `yaml:"host"`
 	Port           int               `yaml:"port"`
 	Name           string            `yaml:"name"`
+	Cluster        string            `yaml:"cluster"` // self-managed ClickHouse ON CLUSTER target
 	User           string            `yaml:"user"`
 	Password       string            `yaml:"password"`
 	SSLMode        string            `yaml:"sslmode"`
@@ -134,9 +136,9 @@ func read(path string, explicit bool) (Config, error) {
 
 // Overrides are values from flags; empty fields leave the config unchanged.
 type Overrides struct {
-	DSN, Driver, Dir, Table string
-	BaselineOnMigrate       string
-	Contexts, Labels        []string
+	DSN, Driver, Dir, Table, Cluster string
+	BaselineOnMigrate                string
+	Contexts, Labels                 []string
 	// Placeholders are merged over the file's, key by key.
 	Placeholders map[string]string
 }

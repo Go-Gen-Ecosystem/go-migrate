@@ -36,9 +36,31 @@ var (
 )
 
 func loadCatalog(fsys fs.FS, database, cluster string) ([]migrationFile, error) {
-	if fsys == nil || !clusterName.MatchString(database) || !clusterName.MatchString(cluster) || strings.EqualFold(database, "system") {
+	return loadCatalogTarget(fsys, database, cluster, false)
+}
+
+// ValidateCatalog checks the same restricted distributed table DDL grammar as
+// NewRunner without opening a database. Database and cluster selectors may be
+// empty; explicit declarations then establish a consistent catalog scope.
+// Configured selectors must match every declaration. Unqualified tables remain
+// valid when no database was selected; execution still requires that selection.
+func ValidateCatalog(fsys fs.FS, database, cluster string) error {
+	_, err := loadCatalogTarget(fsys, database, cluster, true)
+	return err
+}
+
+type ddlScope struct {
+	database, cluster string
+	infer             bool
+}
+
+func loadCatalogTarget(fsys fs.FS, database, cluster string, infer bool) ([]migrationFile, error) {
+	if fsys == nil || (!infer && (database == "" || cluster == "")) ||
+		(database != "" && (!clusterName.MatchString(database) || strings.EqualFold(database, "system") || strings.EqualFold(database, "information_schema"))) ||
+		(cluster != "" && !clusterName.MatchString(cluster)) {
 		return nil, migrate.ErrInvalidArgument
 	}
+	target := ddlScope{database: database, cluster: cluster, infer: infer}
 	set, err := source.LoadAll(fsys, chLexical)
 	if err != nil {
 		return nil, err
@@ -48,16 +70,16 @@ func loadCatalog(fsys fs.FS, database, cluster string) ([]migrationFile, error) 
 	}
 	files := make([]migrationFile, 0, len(set.Files))
 	for _, f := range set.Files {
-		if f.Repeatable || len(f.Version) > 128 || !f.Script.Meta.Empty() {
+		if f.Repeatable || len(f.Version) > 128 || f.Script.NoTx || !f.Script.Meta.Empty() {
 			return nil, fmt.Errorf("ClickHouse version %s requires a versioned migration without directives: %w", f.Version, migrate.ErrInvalidArgument)
 		}
-		up, err := compileDDL(f.Script.Up, database, cluster)
+		up, err := target.compile(f.Script.Up)
 		if err != nil {
 			return nil, fmt.Errorf("ClickHouse version %s up: %w", f.Version, err)
 		}
 		var down string
 		if !f.Script.Down.Empty(chLexical) {
-			down, err = compileDDL(f.Script.Down, database, cluster)
+			down, err = target.compile(f.Script.Down)
 			if err != nil {
 				return nil, fmt.Errorf("ClickHouse version %s down: %w", f.Version, err)
 			}
@@ -67,7 +89,7 @@ func loadCatalog(fsys fs.FS, database, cluster string) ([]migrationFile, error) 
 	return files, nil
 }
 
-func compileDDL(section script.Section, database, cluster string) (string, error) {
+func (target *ddlScope) compile(section script.Section) (string, error) {
 	statements := section.Statements(chLexical)
 	if len(statements) != 1 {
 		return "", fmt.Errorf("expected one distributed table DDL statement: %w", migrate.ErrInvalidArgument)
@@ -81,11 +103,24 @@ func compileDDL(section script.Section, database, cluster string) (string, error
 		return "", fmt.Errorf("unsupported distributed table definition: %w", migrate.ErrInvalidArgument)
 	}
 	qualifier, table, destination := strings.Trim(m[1], "`"), strings.Trim(m[2], "`"), strings.Trim(m[3], "`")
-	if (qualifier != "" && qualifier != database) || destination != cluster || strings.EqualFold(table, "gomigrate_history") {
+	if target.infer {
+		if target.database == "" {
+			target.database = qualifier
+		}
+		if target.cluster == "" {
+			target.cluster = destination
+		}
+	}
+	if (qualifier != "" && qualifier != target.database) || destination != target.cluster || strings.EqualFold(table, "gomigrate_history") ||
+		strings.EqualFold(qualifier, "system") || strings.EqualFold(qualifier, "information_schema") {
 		return "", fmt.Errorf("ClickHouse DDL targets another database, cluster or the control table: %w", migrate.ErrInvalidArgument)
 	}
 	// Qualify the database at dispatch: workers may have different defaults.
-	query := fmt.Sprintf("%s TABLE `%s`.`%s` ON CLUSTER `%s`", verb, database, table, cluster)
+	qualified := "`" + table + "`"
+	if target.database != "" {
+		qualified = "`" + target.database + "`." + qualified
+	}
+	query := fmt.Sprintf("%s TABLE %s ON CLUSTER `%s`", verb, qualified, target.cluster)
 	if tail := strings.TrimSpace(m[4]); tail != "" {
 		query += " " + tail
 	}

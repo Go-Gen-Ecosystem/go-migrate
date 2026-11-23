@@ -109,7 +109,7 @@ func (j *Journal) Initialize(ctx context.Context) error {
 		return readError(ctx, err)
 	}
 	defer func() { _ = conn.Close() }()
-	topology, err := readTopology(ctx, conn, j.cluster)
+	topology, err := j.snapshotOn(ctx, conn)
 	if err != nil {
 		return err
 	}

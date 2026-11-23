@@ -32,9 +32,10 @@ func newLintCmd(g *globals) *cobra.Command {
 	var failOn string
 	cmd := &cobra.Command{
 		Use:   "lint",
-		Short: "Analyze SQL risks or validate native MongoDB command files without a database",
+		Short: "Analyze SQL risks or validate native MongoDB and ClickHouse catalogs offline",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
+			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
 			"Use -o github in GitHub Actions for inline PR annotations, or -o json for agents.\n" +
 			"Suppress a rule in a file with: -- +migrate Lint ignore=<rule>[,<rule>]\n" +
 			"Rules: " + strings.Join(migrate.LintRules(), ", "),
@@ -62,9 +63,12 @@ func newLintCmd(g *globals) *cobra.Command {
 				}
 				writeGitHub(p, dir, findings)
 			case "text", "json":
-				if isMongoDB(cfg.Database.Driver) {
+				switch {
+				case isMongoDB(cfg.Database.Driver):
 					p.emit(newFindings(findings), func() { p.printf("MongoDB command catalog is valid (command validation only).\n") })
-				} else {
+				case isClickHouse(cfg.Database.Driver):
+					p.emit(newFindings(findings), func() { p.printf("ClickHouse distributed table DDL catalog is structurally valid.\n") })
+				default:
 					p.findings(findings)
 				}
 			default:
@@ -105,6 +109,9 @@ func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migr
 	if isMongoDB(cfg.Database.Driver) {
 		_, err := g.mongoCatalog(ctx, cfg.Migrations)
 		return nil, err
+	}
+	if isClickHouse(cfg.Database.Driver) {
+		return nil, g.validateClickHouseCatalog(ctx, cfg)
 	}
 	return migrate.Lint(cfg.Database.Driver, g.migrationSourceOptions(ctx, cfg.Migrations)...)
 }

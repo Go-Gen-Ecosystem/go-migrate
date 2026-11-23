@@ -17,7 +17,6 @@ import (
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/internal/source"
-	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
 
 // Errors specific to the agent workflow. Their codes are part of the contract.
@@ -35,11 +34,12 @@ var (
 
 var directiveLine = regexp.MustCompile(`(?im)^\s*--\s*\+(?:migrate|goose)\b`)
 
-const mcpInstructions = `gomigrate manages versioned SQL migrations and native MongoDB command catalogs.
+const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands and self-managed ClickHouse DDL.
 Safe workflow: call status; author changes with create_migration; check them with lint;
 call plan to get the ordered SQL or Extended JSON commands and target-bound plan_id for review.
 MongoDB command files are authored manually; SQL creation, tags and lint overrides are unsupported.
-Only the operator can bootstrap MongoDB control state through the CLI; no agent tool does so.
+ClickHouse uses the restricted local catalog and advances one distributed DDL step per approved execution.
+Only the operator can bootstrap native control state or recover ClickHouse claims through the CLI; no agent tool does so.
 Only the operator who starts
 the server can grant one apply or rollback attempt for that ID. The client acknowledges
 the request with confirm=true and the same plan_id. Without a matching startup grant,
@@ -187,8 +187,8 @@ func (t tools) withSession(ctx context.Context, command string, fn func(context.
 
 func (t tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, envelope, error) {
 	return t.withSession(ctx, "status", func(ctx context.Context, s *session) (any, error) {
-		if s.mongo != nil {
-			return s.mongo.status(ctx)
+		if s.native != nil {
+			return s.native.status(ctx)
 		}
 		st, err := s.m.Status(ctx)
 		if err != nil {
@@ -200,8 +200,8 @@ func (t tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*
 
 func (t tools) validate(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, envelope, error) {
 	return t.withSession(ctx, "validate", func(ctx context.Context, s *session) (any, error) {
-		if s.mongo != nil {
-			if err := s.mongo.validate(ctx); err != nil {
+		if s.native != nil {
+			if err := s.native.validate(ctx); err != nil {
 				return nil, err
 			}
 			return map[string]bool{"valid": true}, nil
@@ -230,8 +230,8 @@ func (t tools) plan(ctx context.Context, _ *mcp.CallToolRequest, in planInput) (
 }
 
 func planUp(ctx context.Context, s *session, target string) (planJSON, error) {
-	if s.mongo != nil {
-		return s.mongo.plan(ctx, mongodb.Request{Direction: migrate.Up, Target: target})
+	if s.native != nil {
+		return s.native.plan(ctx, nativeRequest{Direction: migrate.Up, Target: target})
 	}
 	ms, id, err := s.m.PlanWithID(ctx, target)
 	if err != nil {
@@ -241,11 +241,12 @@ func planUp(ctx context.Context, s *session, target string) (planJSON, error) {
 }
 
 func planDown(ctx context.Context, s *session, target migrate.DownTarget) (planJSON, error) {
-	if s.mongo != nil {
-		if target.Tag != "" {
-			return planJSON{}, fmt.Errorf("MongoDB native catalogs do not support SQL tags: %w", migrate.ErrInvalidArgument)
+	if s.native != nil {
+		request, err := nativeDownRequest(s.dialect, target)
+		if err != nil {
+			return planJSON{}, err
 		}
-		return s.mongo.plan(ctx, mongodb.Request{Direction: migrate.Down, Target: target.To, Steps: target.Steps})
+		return s.native.plan(ctx, request)
 	}
 	ms, id, err := s.m.PlanDownWithID(ctx, target)
 	if err != nil {
@@ -274,8 +275,8 @@ func (t tools) create(ctx context.Context, _ *mcp.CallToolRequest, in createInpu
 	if err != nil {
 		return respond("create_migration", nil, err)
 	}
-	if isMongoDB(cfg.Database.Driver) {
-		return respond("create_migration", nil, mongoCreateError())
+	if err := nativeCreateError(cfg.Database.Driver); err != nil {
+		return respond("create_migration", nil, err)
 	}
 	// Validate by loading and linting the whole set; a broken file is removed.
 	draft := migrationDraft{name: in.Name, seq: in.Sequential, noTx: in.NoTransaction, up: in.Up, down: in.Down}
@@ -305,20 +306,12 @@ func (t tools) apply(ctx context.Context, _ *mcp.CallToolRequest, in applyInput)
 		}
 	}
 	return t.withSession(ctx, "apply", func(ctx context.Context, s *session) (any, error) {
-		if s.mongo != nil {
+		if s.native != nil {
 			if in.AllowLintErrors {
-				return nil, fmt.Errorf("MongoDB native catalogs do not support SQL lint overrides: %w", migrate.ErrInvalidArgument)
+				profile, _ := nativeProfileFor(s.dialect)
+				return nil, fmt.Errorf("%s native catalogs do not support SQL lint overrides: %w", profile.name, migrate.ErrInvalidArgument)
 			}
-			req := mongodb.Request{Direction: migrate.Up, Target: in.Target}
-			if !confirmed {
-				plan, err := s.mongo.plan(ctx, req)
-				if err != nil {
-					return nil, err
-				}
-				return plan, errConfirmationRequired
-			}
-			result, err := s.mongo.run(ctx, req, in.PlanID)
-			return mongoRunData(result, err), mongoGrantError(err)
+			return nativePreviewOrRun(ctx, s, nativeRequest{Direction: migrate.Up, Target: in.Target}, confirmed, in.PlanID)
 		}
 		pending, id, err := s.m.PlanWithID(ctx, in.Target)
 		if err != nil {
@@ -355,20 +348,12 @@ func (t tools) rollback(ctx context.Context, _ *mcp.CallToolRequest, in rollback
 	}
 	return t.withSession(ctx, "rollback", func(ctx context.Context, s *session) (any, error) {
 		target := migrate.DownTarget{Steps: in.Steps, To: in.To, Tag: in.ToTag}
-		if s.mongo != nil {
-			if target.Tag != "" {
-				return nil, fmt.Errorf("MongoDB native catalogs do not support SQL tags: %w", migrate.ErrInvalidArgument)
+		if s.native != nil {
+			request, err := nativeDownRequest(s.dialect, target)
+			if err != nil {
+				return nil, err
 			}
-			req := mongodb.Request{Direction: migrate.Down, Target: target.To, Steps: target.Steps}
-			if !confirmed {
-				plan, err := s.mongo.plan(ctx, req)
-				if err != nil {
-					return nil, err
-				}
-				return plan, errConfirmationRequired
-			}
-			result, err := s.mongo.run(ctx, req, in.PlanID)
-			return mongoRunData(result, err), mongoGrantError(err)
+			return nativePreviewOrRun(ctx, s, request, confirmed, in.PlanID)
 		}
 		if !confirmed {
 			plan, err := planDown(ctx, s, target)
@@ -380,15 +365,6 @@ func (t tools) rollback(ctx context.Context, _ *mcp.CallToolRequest, in rollback
 		res, err := s.m.Down(ctx, target, migrate.ExpectTargetPlan(in.PlanID))
 		return newRun(res), err
 	})
-}
-
-// Lost target identity invalidates an approved grant. A cancellation or timeout
-// remains a cancellation/timeout, with its original sentinel identities intact.
-func mongoGrantError(err error) error {
-	if errors.Is(err, migrate.ErrApprovalTarget) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		return errors.Join(migrate.ErrPlanChanged, err)
-	}
-	return err
 }
 
 // lintErrors returns error-severity findings for migrations in plan.

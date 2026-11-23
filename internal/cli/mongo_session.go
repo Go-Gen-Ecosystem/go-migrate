@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +24,10 @@ type mongoSession struct {
 	client  *mongo.Client
 	runner  *mongodb.Runner
 	catalog *mongodb.Catalog
+}
+
+func mongoStarterConfig(dsn, dir string) string {
+	return fmt.Sprintf("# Native MongoDB commands require a writable replica set.\ndatabase:\n  driver: mongodb\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
 }
 
 func (g *globals) openMongo(ctx context.Context, cfg config.Config, operation string) (*session, error) {
@@ -61,7 +66,7 @@ func (g *globals) openMongo(ctx context.Context, cfg config.Config, operation st
 	if err != nil {
 		return nil, errors.Join(err, s.close())
 	}
-	return &session{mongo: s, cfg: cfg, dialect: config.MongoDBDriver}, nil
+	return &session{native: s, cfg: cfg, dialect: config.MongoDBDriver}, nil
 }
 
 func (g *globals) mongoCatalog(ctx context.Context, m config.Migrations) (*mongodb.Catalog, error) {
@@ -126,8 +131,8 @@ func describeMongo(m mongodb.Migration, dir migrate.Direction) migrationJSON {
 	return migrationJSON{Version: m.Version, Description: m.Description, Source: source, Checksum: m.Checksum}
 }
 
-func (s *mongoSession) plan(ctx context.Context, request mongodb.Request) (planJSON, error) {
-	plan, err := s.runner.Plan(ctx, request)
+func (s *mongoSession) plan(ctx context.Context, request nativeRequest) (planJSON, error) {
+	plan, err := s.runner.Plan(ctx, mongoRequest(request))
 	if err != nil {
 		return planJSON{}, err
 	}
@@ -143,9 +148,9 @@ func (s *mongoSession) plan(ctx context.Context, request mongodb.Request) (planJ
 	return out, nil
 }
 
-func (s *mongoSession) run(ctx context.Context, request mongodb.Request, expectedID string) (runJSON, error) {
+func (s *mongoSession) run(ctx context.Context, request nativeRequest, expectedID string) (runJSON, error) {
 	out := runJSON{Direction: request.Direction.String(), Applied: []migrationJSON{}}
-	plan, err := s.runner.Execute(ctx, request, expectedID)
+	plan, err := s.runner.Execute(ctx, mongoRequest(request), expectedID)
 	if err != nil {
 		return out, err
 	}
@@ -153,6 +158,10 @@ func (s *mongoSession) run(ctx context.Context, request mongodb.Request, expecte
 		out.Applied = append(out.Applied, describeMongo(m, plan.Direction))
 	}
 	return out, nil
+}
+
+func mongoRequest(request nativeRequest) mongodb.Request {
+	return mongodb.Request{Direction: request.Direction, Target: request.Target, Steps: request.Steps}
 }
 
 func (s *mongoSession) status(ctx context.Context) (statusJSON, error) {

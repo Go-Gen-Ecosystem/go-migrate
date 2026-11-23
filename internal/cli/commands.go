@@ -20,7 +20,6 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
-	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
 
 // File permissions: config may hold credentials, so it is owner-only.
@@ -53,11 +52,18 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			// Quote values so a DSN containing ':', '#' or '*' stays one YAML scalar.
 			body := fmt.Sprintf(config.Template, strconv.Quote(driver), strconv.Quote(dsn), strconv.Quote(dir))
-			if isMongoDB(driver) {
+			switch {
+			case isMongoDB(driver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "mongodb://localhost:27017/app"
 				}
 				body = mongoStarterConfig(dsn, dir)
+			case strings.EqualFold(driver, config.ClickHouseDriver):
+				if !cmd.Flags().Changed("init-dsn") {
+					dsn = "clickhouse://localhost:9000/default"
+				}
+				body = fmt.Sprintf("database:\n  driver: clickhouse\n  dsn: %s\n  cluster: %s\nmigrations:\n  dir: %s\n",
+					strconv.Quote(dsn), strconv.Quote(g.overrides.Cluster), strconv.Quote(dir))
 			}
 			if err := writeNew(path, body, configPerm); err != nil {
 				if errors.Is(err, fs.ErrExist) {
@@ -249,8 +255,8 @@ func newUpCmd(g *globals) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
 				p := newPrinter(cmd, g)
-				if s.mongo != nil {
-					return runMongoCommand(ctx, p, s.mongo, mongodb.Request{Direction: migrate.Up, Target: to}, dryRun, showSQL, expectPlan)
+				if s.native != nil {
+					return runNativeCommand(ctx, p, s, nativeRequest{Direction: migrate.Up, Target: to}, dryRun, showSQL, expectPlan)
 				}
 				if dryRun || showSQL {
 					plan, id, err := s.m.PlanWithID(ctx, to)
@@ -304,11 +310,12 @@ func newDownCmd(g *globals) *cobra.Command {
 			}
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
 				p := newPrinter(cmd, g)
-				if s.mongo != nil {
+				if s.native != nil {
 					if cmd.Flags().Changed("to-tag") {
-						return fmt.Errorf("MongoDB does not support --to-tag; use --to or --steps: %w", migrate.ErrInvalidArgument)
+						profile, _ := nativeProfileFor(s.dialect)
+						return fmt.Errorf("%s does not support --to-tag; use --to or --steps: %w", profile.name, migrate.ErrInvalidArgument)
 					}
-					return runMongoCommand(ctx, p, s.mongo, mongodb.Request{Direction: migrate.Down, Target: target.To, Steps: target.Steps}, dryRun, showSQL, expectPlan)
+					return runNativeCommand(ctx, p, s, nativeRequest{Direction: migrate.Down, Target: target.To, Steps: target.Steps}, dryRun, showSQL, expectPlan)
 				}
 				if dryRun || showSQL {
 					plan, id, err := s.m.PlanDownWithID(ctx, target)
@@ -364,8 +371,8 @@ func newStatusCmd(g *globals) *cobra.Command {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
 				var data statusJSON
 				var err error
-				if s.mongo != nil {
-					data, err = s.mongo.status(ctx)
+				if s.native != nil {
+					data, err = s.native.status(ctx)
 				} else {
 					var st *migrate.Status
 					st, err = s.m.Status(ctx)
@@ -400,8 +407,8 @@ func newValidateCmd(g *globals) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
 				var err error
-				if s.mongo != nil {
-					err = s.mongo.validate(ctx)
+				if s.native != nil {
+					err = s.native.validate(ctx)
 				} else {
 					err = s.m.Validate(ctx)
 				}

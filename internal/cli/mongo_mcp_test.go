@@ -155,7 +155,7 @@ func TestMongoMCPLintValidatesNativeCatalogWithoutDatabase(t *testing.T) {
 func TestMongoMCPUnknownCommitEnvelopeDoesNotClaimZeroApplied(t *testing.T) {
 	result := runJSON{Direction: "up", Applied: []migrationJSON{}}
 	err := errors.Join(migrate.ErrCommitOutcomeUnknown, errors.New("redacted transport failure"))
-	response, env, toolErr := respond("apply", mongoRunData(result, err), mongoGrantError(err))
+	response, env, toolErr := respond("apply", nativeRunData(result, err), nativeGrantError(err))
 	if toolErr != nil || !response.IsError || env.Error == nil || env.Error.Code != "commit_outcome_unknown" || env.Data != nil {
 		t.Fatalf("uncertain commit claimed an execution result: %+v, %v", env, toolErr)
 	}

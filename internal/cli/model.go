@@ -5,6 +5,7 @@ package cli
 
 import (
 	"errors"
+	"slices"
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
@@ -61,6 +62,9 @@ var cliCodes = []struct {
 }
 
 func errorCodes(err error) []string {
+	if outcome := clickHouseOutcomeCodes(err); len(outcome) != 0 {
+		return outcome
+	}
 	for _, c := range cliCodes {
 		if errors.Is(err, c.err) {
 			return []string{c.code}
@@ -97,6 +101,51 @@ func errorCodes(err error) []string {
 		}
 	}
 	return base
+}
+
+// A read failure after a durable claim is recovery-required. Backend diagnostics
+// must not replace that execution outcome with a safe-to-retry metadata error.
+func clickHouseOutcomeCodes(err error) []string {
+	if !errors.Is(err, migrate.ErrDirty) && !errors.Is(err, clickhouse.ErrJournalWriteUnknown) {
+		return nil
+	}
+	diagnostics := []struct {
+		err  error
+		code string
+	}{
+		{clickhouse.ErrJournalWriteUnknown, "clickhouse_journal_write_unknown"},
+		{clickhouse.ErrSubmit, "clickhouse_submission_unknown"},
+		{clickhouse.ErrJournalConflict, "clickhouse_journal_conflict"},
+		{clickhouse.ErrJournalState, "clickhouse_journal_state"},
+		{clickhouse.ErrRead, "clickhouse_metadata_unavailable"},
+		{clickhouse.ErrTopology, "clickhouse_topology_unavailable"},
+		{clickhouse.ErrInvalidInput, "invalid_argument"},
+	}
+	matched := make([]string, 0, len(diagnostics))
+	for _, diagnostic := range diagnostics {
+		if errors.Is(err, diagnostic.err) {
+			matched = append(matched, diagnostic.code)
+		}
+	}
+	if len(matched) == 0 {
+		return nil
+	}
+	outcome := make([]string, 0, len(matched)+3)
+	if errors.Is(err, migrate.ErrCommitOutcomeUnknown) {
+		outcome = append(outcome, "commit_outcome_unknown")
+	}
+	if errors.Is(err, migrate.ErrDirty) {
+		outcome = append(outcome, "dirty")
+	}
+	if errors.Is(err, clickhouse.ErrJournalWriteUnknown) {
+		outcome = append(outcome, "clickhouse_journal_write_unknown")
+	}
+	for _, code := range append(migrate.ErrorCodes(err), matched...) {
+		if code != "error" && !slices.Contains(outcome, code) {
+			outcome = append(outcome, code)
+		}
+	}
+	return outcome
 }
 
 func newErrorJSON(err error) *errorJSON {

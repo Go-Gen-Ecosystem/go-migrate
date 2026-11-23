@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also runs native MongoDB command catalogs on replica sets through the CLI, Go API and MCP.
+The development branch also supports MongoDB command catalogs on replica sets and versioned table DDL on self-managed ClickHouse with Keeper through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -423,10 +423,34 @@ completion criteria. [Distributed DDL queue](https://clickhouse.com/docs/operati
 
 ### Run a versioned table migration with Keeper
 
-The Go API supports one versioned `CREATE TABLE … ON CLUSTER` or
+The ClickHouse runner supports one versioned `CREATE TABLE … ON CLUSTER` or
 `DROP TABLE … ON CLUSTER` per direction and step. CREATE accepts ordinary
-`MergeTree` tables with scalar columns and an explicit `ORDER BY`. The plan
-shows the fully qualified SQL that the workers will receive.
+`MergeTree` tables with an explicit `ORDER BY` on column names or
+`tuple()`. Supported column types include signed and unsigned integers,
+`Float32`, `Float64`, `String`, `UUID`, `Bool`, `Date`, `Date32`,
+`DateTime`, IPv4 and IPv6. The grammar also accepts `Nullable` of those
+types, `LowCardinality(String)` and `DateTime64` with numeric precision.
+The plan shows the fully qualified SQL and the table UUID for each CREATE.
+
+Set `GOMIGRATE_DSN` to a ClickHouse native-protocol URI with an explicit
+database. Select the cluster with `--cluster`, `GOMIGRATE_CLICKHOUSE_CLUSTER`
+or `database.cluster` in the configuration. Both directions advance one
+version per approval.
+
+```sh
+gomigrate --cluster analytics bootstrap
+gomigrate --cluster analytics up --sql --output json
+gomigrate --cluster analytics up --expect-plan "$APPROVED_UP_PLAN_ID"
+gomigrate --cluster analytics down --sql --output json
+gomigrate --cluster analytics down --expect-plan "$APPROVED_DOWN_PLAN_ID"
+```
+
+`lint --driver clickhouse` checks the local catalog without a database
+connection. For MCP, an operator starts the server with
+`mcp --approve-apply "$APPROVED_UP_PLAN_ID"` or the corresponding
+`--approve-rollback` grant. Each grant permits one attempt for its operation
+and plan. Bootstrap, claim inspection and recovery are available to operators
+through the CLI.
 
 ```go
 runner, err := clickhouse.NewRunner(db, "warehouse", "analytics",
@@ -461,6 +485,10 @@ The same holds for a process that dies after claiming a version and before
 submitting it. These cases require operator investigation. Conditional
 creation, callbacks, asynchronous mutations and ClickHouse Cloud fall outside
 this execution profile. [KeeperMap](https://clickhouse.com/docs/reference/engines/table-engines/special/keepermap)
+
+The CLI equivalents are `gomigrate inspect-claim` and `gomigrate resume`.
+Both use the configured database and cluster. Their evidence comes from Keeper
+and the DDL queue, so the original migration directory can be offline.
 
 ## SQLite driver selection
 
