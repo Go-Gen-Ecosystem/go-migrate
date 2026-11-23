@@ -30,6 +30,7 @@ type Finding struct {
 // database: long exclusive locks, table rewrites, data loss, changes that
 // break running application versions and unsupported syntax. Use it as a CI
 // gate or to let an AI agent review a migration before it is applied.
+// The "redshift" dialect supports static analysis only.
 func Lint(dialectName string, opts ...Option) ([]Finding, error) {
 	m, err := build(nil, dialectName, opts)
 	if err != nil {
@@ -41,7 +42,11 @@ func Lint(dialectName string, opts ...Option) ([]Finding, error) {
 // Lint analyzes this Migrator's SQL migrations (see the package-level Lint).
 func (m *Migrator) Lint() []Finding {
 	var out []Finding
+	var hasTransactionalMigration bool
 	for _, u := range m.cat.units {
+		if !u.skipped && !u.NoTx && m.dialect.TransactionalDDL() {
+			hasTransactionalMigration = true
+		}
 		if u.kind == history.KindGo || u.otherDBMS {
 			continue // Go code is not SQL; other-DBMS files never run here
 		}
@@ -52,7 +57,11 @@ func (m *Migrator) Lint() []Finding {
 		out = appendFindings(out, issues, Finding{Version: u.Label(), Source: u.Source})
 	}
 	for _, cb := range m.cat.callbacksFor(Up) {
-		issues := lint.Check(lint.Migration{Dialect: m.dialect.Name(), Up: cb.Statements, Lexical: m.dialect.Lexical()})
+		// Run-level callbacks use the pinned session. Per-migration callbacks
+		// can run in a transaction if any eligible migration uses one.
+		each := cb.Event == eachEvents[Up].before || cb.Event == eachEvents[Up].after
+		issues := lint.Check(lint.Migration{Dialect: m.dialect.Name(), Up: cb.Statements,
+			NoTx: !each || !hasTransactionalMigration, Lexical: m.dialect.Lexical()})
 		out = appendFindings(out, issues, Finding{Source: cb.Source, Event: cb.Event})
 	}
 	return out

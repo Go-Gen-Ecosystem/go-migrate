@@ -58,6 +58,7 @@ var cliCodes = []struct {
 	{clickhouse.ErrRead, "clickhouse_metadata_unavailable"},
 	{errDirectiveNotAllowed, "directive_not_allowed"},
 	{config.ErrCassandraConfig, "invalid_argument"},
+	{config.ErrRedshiftOffline, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
 	{errNoMigrationsDir, "no_migrations_dir"},
 	{ErrPending, "pending"},

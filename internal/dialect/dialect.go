@@ -144,6 +144,21 @@ func Lookup(name string) (*Dialect, error) {
 	}
 }
 
+// LookupCatalog recognizes SQL dialects used for parsing, DBMS filters and
+// offline lint. Lookup remains the authority for database execution.
+func LookupCatalog(name string) (*Dialect, error) {
+	if strings.EqualFold(strings.TrimSpace(name), "redshift") {
+		return redshiftCatalog, nil
+	}
+	return Lookup(name)
+}
+
+var redshiftCatalog = &Dialect{
+	name:             "redshift",
+	lexical:          script.Lexical{DollarQuotes: true},
+	transactionalDDL: true,
+}
+
 // Name returns the canonical dialect name.
 func (d *Dialect) Name() string { return d.name }
 

@@ -808,7 +808,23 @@ such as `@`. See [the Db2 example](examples/db2).
 | warning | `index-not-concurrent`, `column-type-change`, `foreign-key-not-valid`, `check-not-valid`, `set-not-null`, `rename`, `drop-table`, `drop-schema`, `drop-column`, `truncate`, `unbounded-write`, `full-table-rewrite` |
 | info | `missing-lock-timeout`, `irreversible` |
 
-How it works:
+### Amazon Redshift
+
+Run `gomigrate lint --driver redshift --dir migrations` to review Redshift SQL offline.
+The profile checks top-level statements in Up migrations and migrate callbacks.
+Transaction findings use the migration's declared mode. Manual transaction flow
+in a `notransaction` script and SQL inside procedure bodies fall outside this analysis.
+Database execution, migration history and rollback on Redshift are pending.
+
+| Statement | Finding |
+|---|---|
+| `TRUNCATE` in a transactional migration | `redshift-truncate-commit` (error). Redshift commits the enclosing transaction, including earlier writes. |
+| `ALTER TABLE target APPEND FROM source` | `redshift-append-data-move` (warning). Success moves the rows and empties the source. In a transaction block, `redshift-append-in-transaction` is an error. |
+| `VACUUM` in a transactional migration | `redshift-vacuum-in-transaction` (error). Redshift requires this command to run outside a transaction block. |
+
+[AWS TRUNCATE](https://docs.aws.amazon.com/redshift/latest/dg/r_TRUNCATE.html) · [AWS ALTER TABLE APPEND](https://docs.aws.amazon.com/redshift/latest/dg/r_ALTER_TABLE_APPEND.html) · [AWS VACUUM](https://docs.aws.amazon.com/redshift/latest/dg/r_VACUUM_command.html)
+
+### Lint behavior
 
 - Rules know the dialect.
 - `ALTER TABLE` is split into its actions, so `ADD a int DEFAULT 0, ADD b int NOT NULL` is judged per column.

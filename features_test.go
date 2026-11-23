@@ -226,6 +226,63 @@ func TestLintWithoutDatabase(t *testing.T) {
 	}
 }
 
+func TestRedshiftLintUsesCatalogDialectOnly(t *testing.T) {
+	fsys := files(
+		"1_warehouse.sql", "-- +migrate DBMS redshift\n"+`CREATE PROCEDURE refresh() AS $body$
+BEGIN
+  TRUNCATE staging;
+END;
+$body$ LANGUAGE plpgsql;
+TRUNCATE TABLE staging;`,
+		"2_pg.sql", "-- +migrate DBMS postgres\nTRUNCATE TABLE pg_only;",
+		"beforeEachMigrate.sql", "TRUNCATE TABLE audit;",
+		"beforeMigrate.sql", "TRUNCATE TABLE audit_once;",
+	)
+	findings, err := Lint(" Redshift ", WithFS(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var locations []string
+	for _, f := range findings {
+		if f.Rule == "redshift-truncate-commit" {
+			switch f.Source {
+			case "1_warehouse.sql":
+				if f.Statement != 2 || f.Version != "1" {
+					t.Fatalf("outer statement = %+v", f)
+				}
+			case "beforeEachMigrate.sql":
+				if f.Statement != 1 || f.Event != "beforeEachMigrate" {
+					t.Fatalf("callback = %+v", f)
+				}
+			}
+			locations = append(locations, f.Source)
+		}
+	}
+	eq(t, locations, []string{"1_warehouse.sql", "beforeEachMigrate.sql"})
+
+	nontransactional := files("1_only.sql", "-- +migrate Up notransaction\nSELECT 1;",
+		"beforeEachMigrate.sql", "VACUUM audit;")
+	findings, err = Lint("redshift", WithFS(nontransactional))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if f.Rule == "redshift-vacuum-in-transaction" {
+			t.Fatalf("per-migration callback runs outside a transaction: %+v", f)
+		}
+	}
+
+	db := openDB(t)
+	if _, err := New(db, "redshift", WithFS(fsys)); !errors.Is(err, ErrUnsupportedDialect) {
+		t.Fatalf("New(redshift) = %v", err)
+	}
+	shared := files("1_base.sql", "CREATE TABLE base(id INTEGER);",
+		"2_warehouse.sql", "-- +migrate DBMS redshift\nTRUNCATE TABLE base;")
+	if _, err := newM(t, db, shared).Up(context.Background()); err != nil {
+		t.Fatalf("SQLite migration with a Redshift-only file: %v", err)
+	}
+}
+
 func TestBaselineOnMigrate(t *testing.T) {
 	ctx := context.Background()
 	fsys := files("1_a.sql", "CREATE TABLE a (id INTEGER);", "2_b.sql", "CREATE TABLE b (id INTEGER);", "3_c.sql", "CREATE TABLE c (id INTEGER);")

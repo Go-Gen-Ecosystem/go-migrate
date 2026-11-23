@@ -125,6 +125,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		*db = offline
 		return nil
 	}
+	if redshiftSelected(name, dsn.raw) {
+		return ErrRedshiftOffline
+	}
 	db.Driver = name
 	db.DSN, err = dsn.expand(lookup)
 	if err != nil {
@@ -132,6 +135,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	}
 	if db.Driver == "" {
 		db.Driver = inferDriver(db.DSN)
+	}
+	if redshiftSelected(db.Driver, db.DSN) {
+		return ErrRedshiftOffline
 	}
 	if strings.EqualFold(db.Driver, Neo4jDriver) || strings.EqualFold(db.Driver, CassandraDriver) {
 		db.selectNativeURIFields(dsn.source)

@@ -34,6 +34,7 @@ func newLintCmd(g *globals) *cobra.Command {
 		Use:   "lint",
 		Short: "Analyze SQL risks or validate MongoDB, ClickHouse, Neo4j and Cassandra catalogs offline",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
+			"For redshift it analyzes SQL offline only; database operations are unavailable.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
 			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +

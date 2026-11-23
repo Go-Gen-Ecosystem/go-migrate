@@ -69,7 +69,11 @@ func New(db *sql.DB, dialectName string, opts ...Option) (*Migrator, error) {
 
 // build constructs a Migrator; db may be nil for database-free analysis (Lint).
 func build(db *sql.DB, dialectName string, opts []Option) (*Migrator, error) {
-	d, err := dialect.Lookup(dialectName)
+	lookup := dialect.Lookup
+	if db == nil {
+		lookup = dialect.LookupCatalog
+	}
+	d, err := lookup(dialectName)
 	if err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}

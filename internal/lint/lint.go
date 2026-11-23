@@ -45,7 +45,7 @@ type Issue struct {
 type Migration struct {
 	Dialect    string // canonical dialect name
 	Up, Down   []string
-	NoTx       bool
+	NoTx       bool // migration declaration; explicit SQL transaction flow is not analyzed
 	Versioned  bool
 	Reversible bool
 	Ignore     []string
@@ -63,6 +63,9 @@ type stmtCtx struct {
 	createsTable bool            // guarantees a newly created table on success
 	createsIndex bool            // PostgreSQL CREATE INDEX
 	concurrent   bool            // PostgreSQL concurrent index operation
+	truncate     bool            // Redshift TRUNCATE, parsed as keywords and relation
+	appendRows   bool            // Redshift ALTER TABLE ... APPEND FROM
+	vacuum       bool            // Redshift VACUUM
 }
 
 // existing reports whether the statement acts on a table that already
@@ -127,8 +130,29 @@ var statementRules = []rule{
 			return strings.HasPrefix(c.norm, "DROP SCHEMA") || strings.HasPrefix(c.norm, "DROP DATABASE")
 		}},
 	{id: "truncate", severity: Warning, message: "TRUNCATE deletes every row",
-		hint:  "intended only for seed or reference data",
-		match: func(c *stmtCtx) bool { return strings.HasPrefix(c.norm, "TRUNCATE") }},
+		hint: "intended only for seed or reference data",
+		match: func(c *stmtCtx) bool {
+			if c.dialect == "redshift" {
+				return c.truncate
+			}
+			return strings.HasPrefix(c.norm, "TRUNCATE")
+		}},
+	{id: "redshift-truncate-commit", severity: Error, dialects: []string{"redshift"},
+		message: "Redshift TRUNCATE commits the enclosing transaction, including earlier changes, and cannot be rolled back",
+		hint:    "isolate this operation in an explicitly nontransactional migration and plan recovery without transaction rollback",
+		match:   func(c *stmtCtx) bool { return c.truncate && !c.noTx }},
+	{id: "redshift-append-in-transaction", severity: Error, dialects: []string{"redshift"},
+		message: "Redshift ALTER TABLE APPEND cannot run inside a transaction block",
+		hint:    "isolate this operation in a migration marked '-- +migrate Up notransaction'; it commits immediately and cannot be rolled back",
+		match:   func(c *stmtCtx) bool { return c.appendRows && !c.noTx }},
+	{id: "redshift-append-data-move", severity: Warning, dialects: []string{"redshift"},
+		message: "Redshift ALTER TABLE APPEND empties the source by moving its rows to the target and cannot be rolled back",
+		hint:    "verify source and target column, distribution and sort attributes, and plan recovery before moving data",
+		match:   func(c *stmtCtx) bool { return c.appendRows }},
+	{id: "redshift-vacuum-in-transaction", severity: Error, dialects: []string{"redshift"},
+		message: "Redshift VACUUM cannot run inside a transaction block",
+		hint:    "run maintenance separately from transactional migrations, or use a migration marked '-- +migrate Up notransaction'",
+		match:   func(c *stmtCtx) bool { return c.vacuum && !c.noTx }},
 	{id: "unbounded-write", severity: Warning, message: "UPDATE or DELETE without WHERE touches every row",
 		hint: "add a WHERE clause, or batch large backfills to avoid long locks",
 		match: func(c *stmtCtx) bool {
@@ -235,7 +259,7 @@ func Check(m Migration) []Issue {
 	hasDDL, hasTimeout := false, false
 	for i, payload := range m.Up {
 		statements := []string{payload}
-		if m.Lexical.TSQL {
+		if m.Lexical.TSQL || m.Dialect == "redshift" {
 			statements = script.Split(payload, m.Lexical)
 		}
 		for _, stmt := range statements {
@@ -277,6 +301,9 @@ func Check(m Migration) []Issue {
 
 func newStmtCtx(m Migration, stmt string, created map[string]bool) *stmtCtx {
 	c := &stmtCtx{dialect: m.Dialect, norm: Normalize(stmt, m.Lexical), noTx: m.NoTx, created: created}
+	if m.Dialect == "redshift" {
+		c.parseRedshiftCommands(stmt)
+	}
 	if m.Dialect == "postgres" {
 		c.parsePostgresDDL(stmt, m.Lexical)
 	} else if mt := reCreateTable.FindStringSubmatch(c.norm); mt != nil {

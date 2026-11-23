@@ -156,7 +156,7 @@ func (l *loader) dbmsMatches(dbms []string) (bool, error) {
 		return true, nil
 	}
 	for _, n := range dbms {
-		d, err := dialect.Lookup(n)
+		d, err := dialect.LookupCatalog(n)
 		if err != nil {
 			return false, fmt.Errorf("DBMS directive: %w", err)
 		}

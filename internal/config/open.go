@@ -150,6 +150,9 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if redshiftSelected(db.Driver, db.DSN) {
+		return "", "", ErrRedshiftOffline
+	}
 	d, err := resolveDialect(db)
 	if err != nil {
 		return "", "", err
@@ -215,6 +218,8 @@ func inferDriver(dsn string) string {
 		}
 	}
 	switch {
+	case strings.HasPrefix(lower, "redshift://"):
+		return RedshiftDriver
 	case strings.HasPrefix(lower, "cassandra://"), strings.HasPrefix(lower, "cassandras://"):
 		return CassandraDriver
 	case strings.HasPrefix(lower, "clickhouse://"):

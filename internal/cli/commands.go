@@ -45,6 +45,9 @@ func newInitCmd(g *globals) *cobra.Command {
 			if isCassandra(driver) {
 				return cassandraCreateError()
 			}
+			if strings.EqualFold(driver, config.RedshiftDriver) && cmd.Flags().Changed("init-dsn") {
+				return fmt.Errorf("the offline Redshift profile does not accept --init-dsn: %w", migrate.ErrInvalidArgument)
+			}
 			path := g.configPath
 			if path == "" {
 				path = config.DefaultPath
@@ -56,6 +59,8 @@ func newInitCmd(g *globals) *cobra.Command {
 			// Quote values so a DSN containing ':', '#' or '*' stays one YAML scalar.
 			body := fmt.Sprintf(config.Template, strconv.Quote(driver), strconv.Quote(dsn), strconv.Quote(dir))
 			switch {
+			case strings.EqualFold(driver, config.RedshiftDriver):
+				body = fmt.Sprintf("database:\n  driver: redshift\nmigrations:\n  dir: %s\n", strconv.Quote(dir))
 			case isMongoDB(driver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "mongodb://localhost:27017/app"
@@ -84,6 +89,10 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			p := newPrinter(cmd, g)
 			p.emit(map[string]string{"config": path, "dir": dir}, func() {
+				if strings.EqualFold(driver, config.RedshiftDriver) {
+					p.printf("Created %s and %s/\nNext: author SQL migrations and run gomigrate lint (Redshift offline lint only).\n", path, dir)
+					return
+				}
 				if isNeo4j(driver) {
 					p.printf("Created %s and %s/\nNext: author native *.up.cypher and optional *.down.cypher schema files, run gomigrate lint, then gomigrate bootstrap and gomigrate up --dry-run.\n", path, dir)
 					return
