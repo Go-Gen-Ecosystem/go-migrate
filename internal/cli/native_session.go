@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
@@ -35,6 +37,16 @@ func (g *globals) hasSQLSourceOptions(m config.Migrations) bool {
 	return g.remoteSource() || m.Table != "" || m.LockTimeout != 0 || m.AllowMissing || m.AllowOutOfOrder || m.BaselineOnMigrate != "" || len(m.Contexts) != 0 || len(m.Labels) != 0 || len(m.Placeholders) != 0
 }
 
+func validateLocalNativeCatalog(ctx context.Context, dir string, validate func(fs.FS) error) error {
+	if ctx == nil || validate == nil {
+		return migrate.ErrInvalidArgument
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return validate(os.DirFS(dir))
+}
+
 type nativeProfile struct {
 	name       string
 	sqlPreview bool
@@ -52,6 +64,9 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
+	if isCassandra(driver) {
+		return cassandraCreateError()
+	}
 	if isNeo4j(driver) {
 		return neo4jCreateError()
 	}

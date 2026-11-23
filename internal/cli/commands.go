@@ -42,6 +42,9 @@ func newInitCmd(g *globals) *cobra.Command {
 		Short: "Write a starter config file and create the migrations directory",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if isCassandra(driver) {
+				return cassandraCreateError()
+			}
 			path := g.configPath
 			if path == "" {
 				path = config.DefaultPath

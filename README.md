@@ -605,6 +605,28 @@ completion before dispatch. The limit is 16 MiB or 100,000 events, whichever
 comes first. The native fixture covers Neo4j Community
 5.26 on one writer. [Neo4j transactions](https://neo4j.com/docs/go-manual/current/transactions/)
 
+## Apache Cassandra CQL catalogs
+
+Use `gomigrate lint --driver cassandra --dir migrations` to check versioned
+CQL before connecting to Cassandra. For example, put the following statement
+in `1_events.up.cql` and `DROP TABLE events;` in `1_events.down.cql`.
+
+```cql
+CREATE TABLE events (
+    tenant uuid,
+    occurred_at timestamp,
+    body text,
+    PRIMARY KEY (tenant, occurred_at)
+);
+```
+
+The first key component partitions the events by tenant. The second orders
+rows within a partition. Changing their order changes the migration checksum.
+Each file contains one table definition or drop. Table names are local to the
+target keyspace. Use `cassandra.ParseCatalog(fsys)` from Go to inspect the
+compiled statements and checksums. This profile currently provides offline
+validation. [Cassandra data definition](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/ddl.html)
+
 ## SQLite driver selection
 
 `sqlite` and its `sqlite3` alias use the pure-Go driver in the CLI. A build

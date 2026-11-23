@@ -40,6 +40,7 @@ call plan to get the ordered SQL, canonical Cypher or Extended JSON commands and
 MongoDB command files are authored manually; SQL creation, tags and lint overrides are unsupported.
 ClickHouse uses the restricted local catalog and advances one distributed DDL step per approved execution.
 Neo4j schema files are authored manually; execution advances one schema statement per approved plan.
+Cassandra CQL files are authored manually and support offline lint only; database sessions and scaffolding are unavailable.
 Only the operator can bootstrap native control state or inspect, resume or cancel claims through the CLI; no agent tool does so.
 Only the operator who starts
 the server can grant one apply or rollback attempt for that ID. The client acknowledges
@@ -122,7 +123,7 @@ func newMCPServer(g *globals, version string, grant *mcpGrant) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "plan", Annotations: readOnly,
 		Description: "Dry run: migrations, exact ordered SQL, native Neo4j Cypher or MongoDB Extended JSON commands, and the plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
 	mcp.AddTool(s, &mcp.Tool{Name: "lint", Annotations: readOnly,
-		Description: "Static risk analysis of SQL; native MongoDB, ClickHouse and Neo4j profiles validate their local catalogs structurally without execution or online completion checks. Needs no database."}, t.lint)
+		Description: "Static risk analysis of SQL; native MongoDB, ClickHouse, Neo4j and Cassandra profiles validate their local catalogs structurally without execution or online completion checks. Needs no database."}, t.lint)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_migration", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)},
 		Description: "Write a new migration file with the given up and down SQL, then validate and lint it. Does not touch the database."}, t.create)
 	mcp.AddTool(s, &mcp.Tool{Name: "apply", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},

@@ -6,7 +6,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
@@ -24,13 +23,7 @@ func (g *globals) validateNeo4jCatalog(ctx context.Context, cfg config.Config) e
 	if err := g.neo4jSourceOptions(cfg); err != nil {
 		return err
 	}
-	if ctx == nil {
-		return migrate.ErrInvalidArgument
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return neo4j.ValidateCatalog(os.DirFS(cfg.Migrations.Dir))
+	return validateLocalNativeCatalog(ctx, cfg.Migrations.Dir, neo4j.ValidateCatalog)
 }
 
 func (g *globals) neo4jSourceOptions(cfg config.Config) error {

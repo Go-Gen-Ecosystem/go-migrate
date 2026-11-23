@@ -108,7 +108,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra (offline)")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
@@ -187,6 +187,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return nil, clickHouseCloudUnavailable()
 	case config.Neo4jDriver:
 		return g.openNeo4j(ctx, cfg, operation)
+	case config.CassandraDriver:
+		return nil, cassandraUnavailable()
 	}
 	if nativeControlOperation(operation) {
 		return nil, fmt.Errorf("%s requires a supported native driver: %w", operation, migrate.ErrInvalidArgument)

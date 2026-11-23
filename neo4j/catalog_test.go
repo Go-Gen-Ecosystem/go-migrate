@@ -187,6 +187,7 @@ func TestCatalogRejectsFilenameAliasesAndSourceContamination(t *testing.T) {
 		{"blank description", fstest.MapFS{"1___.up.cypher": {Data: []byte(indexCypher)}}, migrate.ErrBadFileName},
 		{"SQL", fstest.MapFS{"1_old.sql": {Data: []byte("private-payload")}}, migrate.ErrInvalidArgument},
 		{"JSON", fstest.MapFS{"1_old.up.json": {Data: []byte("private-payload")}}, migrate.ErrInvalidArgument},
+		{"CQL", fstest.MapFS{"1_events.up.cql": {Data: []byte("private-payload")}}, migrate.ErrInvalidArgument},
 		{"symlink", fstest.MapFS{"1_person.up.cypher": {Data: []byte(indexCypher), Mode: fs.ModeSymlink}}, migrate.ErrInvalidArgument},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

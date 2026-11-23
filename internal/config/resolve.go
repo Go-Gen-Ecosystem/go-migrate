@@ -63,6 +63,11 @@ func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use
 	if use == ForDatabase {
 		return nil
 	}
+	if use == ForLint && strings.EqualFold(cfg.Database.Driver, CassandraDriver) && o.BaselineOnMigrate != "" {
+		// SQL lint does not apply execution baselines. Preserve this explicit
+		// selector for the CQL profile so native validation can reject it.
+		cfg.Migrations.BaselineOnMigrate = o.BaselineOnMigrate
+	}
 	return cfg.Migrations.resolve(o, lookup, use)
 }
 
@@ -101,6 +106,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 			return errCannotInferDriver
 		}
 		offline := Database{Driver: name}
+		if strings.EqualFold(name, CassandraDriver) {
+			offline.Cluster = db.Cluster
+		}
 		if strings.EqualFold(name, ClickHouseDriver) || strings.EqualFold(name, ClickHouseCloudDriver) {
 			// The source grammar can also be checked without a configured
 			// database name. Never expand the connection URI for this check.
@@ -139,6 +147,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, CassandraDriver) && (flag != "" || db.Cluster != "") {
+		return errors.New("the Cassandra CQL catalog does not accept a cluster selector")
+	}
 	if strings.EqualFold(db.Driver, Neo4jDriver) && (flag != "" || db.Cluster != "") {
 		return errors.New("Neo4j selects its deployment through the connection URI and does not accept a cluster selector")
 	}
