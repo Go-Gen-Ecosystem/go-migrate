@@ -741,6 +741,19 @@ definition. For a drop, it checks that every member sees the table as absent.
 `Resume` only finalizes the journal. If the process stopped between reservation
 and dispatch, the claim stays pending for operator investigation.
 
+## Inspect a Google Cloud Spanner DDL operation
+
+When submitting `UpdateDatabaseDdl`, choose an operation ID and retain the
+exact statements in order. If the response is lost, a Go caller can pass its
+Spanner v1 API client, full database resource, original ID and statements to
+`spanner.InspectDDL`. The call reads the named operation. `CommitTimes[i]`
+identifies a committed statement even when a later statement in the batch
+failed. Check `State` after a successful read. It can be `Pending`, `Failed`
+or `Complete`. Missing operation evidence returns `Unknown` and an error.
+Dropping and recreating a database can also make its operation names available
+for reuse. A deployment must keep track of which database incarnation it used.
+[Spanner database DDL operations](https://docs.cloud.google.com/spanner/docs/reference/rest/v1/projects.instances.databases/updateDdl)
+
 ## CockroachDB table catalogs
 
 The Go package `cockroachdb` reads pairs such as `1_accounts.up.sql` and
