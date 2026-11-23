@@ -5,9 +5,6 @@
 package cockroachdb
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
@@ -36,35 +33,17 @@ var numericVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*$`)
 // The checksum covers the canonical, unqualified CREATE statement.
 // Formatting, comments and the availability of a Down file do not affect it.
 func ParseCatalog(fsys fs.FS) (*Catalog, error) {
-	pairs, err := nativecatalog.Load(fsys, ".sql", func(data []byte) (Statement, error) {
+	entries, err := nativecatalog.LoadTables(fsys, func(data []byte) (Statement, error) {
 		return compileStatement(string(data))
+	}, func(s Statement) (string, bool) {
+		return s.Table, s.isCreate
+	}, Statement.canonicalSQL, func(metadata migrate.Migration, up, down Statement) catalogEntry {
+		return catalogEntry{metadata: metadata, up: up, down: down}
 	})
 	if err != nil {
 		return nil, err
 	}
-	c := &Catalog{entries: make([]catalogEntry, 0, len(pairs))}
-	tables := make(map[string]string, len(pairs))
-	for _, p := range pairs {
-		if !p.Up.isCreate {
-			return nil, fmt.Errorf("%s: expected CREATE TABLE: %w", p.UpFile, migrate.ErrInvalidArgument)
-		}
-		if previous, exists := tables[p.Up.Table]; exists {
-			return nil, fmt.Errorf("%s: table already created by %s: %w", p.UpFile, previous, migrate.ErrInvalidArgument)
-		}
-		tables[p.Up.Table] = p.UpFile
-		name := p.UpFile
-		if p.DownFile != "" {
-			if p.Down.isCreate || p.Down.Table != p.Up.Table {
-				return nil, fmt.Errorf("%s: rollback must drop the table from %s: %w", p.DownFile, p.UpFile, migrate.ErrInvalidArgument)
-			}
-			name += " | " + p.DownFile
-		}
-		digest := sha256.Sum256([]byte(p.Up.canonicalSQL()))
-		metadata := migrate.Migration{Version: p.Version, Description: p.Description, Source: name,
-			Checksum: hex.EncodeToString(digest[:]), Reversible: p.DownFile != ""}
-		c.entries = append(c.entries, catalogEntry{metadata: metadata, up: p.Up, down: p.Down})
-	}
-	return c, nil
+	return &Catalog{entries: entries}, nil
 }
 
 // Migrations returns a copy of the ordered metadata.

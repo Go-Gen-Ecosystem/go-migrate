@@ -916,8 +916,17 @@ outer migration. [Firebird 5 language reference](https://firebirdsql.org/file/do
 Use go-migrate's `StatementBegin` and `StatementEnd` directives around a
 procedural statement with internal semicolons. The `SET TERM` command belongs
 to the Firebird `isql` client. Alternative quoted strings can span lines. Use
-a single-byte delimiter other than a newline for these strings. Database
-execution and rollback on Firebird are pending.
+a single-byte delimiter other than a newline for these strings.
+
+Go callers can use `firebird.ParseCatalog(fsys)` to compile versioned table
+definitions. Each `<version>_<name>.up.sql` creates one table with a
+single-column primary key. An optional `.down.sql` drops that same table.
+The compiler accepts `SMALLINT`, `INTEGER`, `BIGINT`, `BOOLEAN`, `DATE`, `TIME`
+and `TIMESTAMP`. It folds unquoted names to uppercase and preserves quoted
+case, so `events` and `"EVENTS"` identify the same table, while `"events"`
+identifies another table. `catalog.Statement(version, migrate.Up)` returns
+the typed statement. Its `SQL()` method renders the SQL covered by the Up
+checksum. Database execution and rollback on Firebird are pending.
 
 ### Lint behavior
 
