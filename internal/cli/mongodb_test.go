@@ -6,12 +6,16 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 )
 
 const cliMongoCommands = `[{"insert":"items","documents":[{"_id":{"$numberLong":"1"},"name":"ready"}]}]`
@@ -179,7 +183,7 @@ func mongoCatalogSnapshot(t *testing.T) map[string]string {
 	return snapshot
 }
 
-func TestMongoDBNativeCreateAndExecutionUnsupported(t *testing.T) {
+func TestMongoDBNativeCreateAndApprovalRequired(t *testing.T) {
 	t.Chdir(t.TempDir())
 	mongoCLIFiles(t)
 	write(t, ".gomigrate.yaml", `database:
@@ -198,13 +202,113 @@ migrations:
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("native create wrote local SQL or lock files: %v, %d entries", err, len(entries))
 	}
-	// A MongoDB URI remains outside the SQL execution dialect registry.
+	// Native execution requires approval before any database operation.
 	if err := os.Remove(".gomigrate.yaml"); err != nil {
 		t.Fatal(err)
 	}
-	out, code = runCLI(t, nil, "--driver", "mongodb", "--dsn", "mongodb://fixture-user:fixture-secret@not-a-real-server.invalid/db", "-o", "json", "up")
+	out, code = runCLI(t, nil, "--driver", "mongodb", "--dsn", "mongodb://fixture-user:fixture-secret@127.0.0.1:1/unit", "-o", "json", "up")
 	env = decode(t, out)
-	if code != ExitError || env.OK || env.Error == nil || !strings.Contains(strings.ToLower(env.Error.Message), "mongodb") || strings.Contains(out, "fixture-secret") {
+	if code != ExitError || env.OK || env.Error == nil || !strings.Contains(env.Error.Message, "--expect-plan") || strings.Contains(out, "fixture-secret") {
 		t.Fatalf("native execution=%d %s", code, out)
+	}
+}
+
+func TestMongoDBCLIRejectsSQLFlagsAndUnapprovedWrites(t *testing.T) {
+	t.Chdir(t.TempDir())
+	mongoCLIFiles(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{args: []string{"up"}, want: "--expect-plan"},
+		{args: []string{"up", "--expect-plan="}, want: "--expect-plan"},
+		{args: []string{"up", "--expect-plan", " "}, want: "--expect-plan"},
+		{args: []string{"down"}, want: "--expect-plan"},
+		{args: []string{"up", "--sql", "--dry-run"}, want: "--sql"},
+		{args: []string{"down", "--sql"}, want: "--sql"},
+		{args: []string{"down", "--to-tag", "release", "--dry-run"}, want: "--to-tag"},
+		{args: []string{"down", "--to-tag=", "--dry-run"}, want: "--to-tag"},
+		{args: []string{"redo"}, want: "unsupported"},
+		{args: []string{"repair", "1", "--clear-failed"}, want: "unsupported"},
+		{args: []string{"mark-applied", "1"}, want: "unsupported"},
+		{args: []string{"baseline", "--version", "1"}, want: "unsupported"},
+		{args: []string{"tag", "release"}, want: "unsupported"},
+	} {
+		args := append([]string{"--driver", "mongodb", "--dsn", "mongodb://127.0.0.1:1/unit", "-o", "json"}, tc.args...)
+		out, code := runCLI(t, nil, args...)
+		env := decode(t, out)
+		if code != ExitError || env.OK || env.Error == nil || env.Error.Code != "invalid_argument" || !strings.Contains(env.Error.Message, tc.want) {
+			t.Fatalf("native argument guard %v=%d %s", tc.args, code, out)
+		}
+	}
+}
+
+func TestMongoDBInitHasNativeStarterAndSQLBootstrapCannotCreateDB(t *testing.T) {
+	t.Chdir(t.TempDir())
+	out, code := runCLI(t, nil, "init", "--init-driver", "mongodb")
+	if code != ExitOK || !strings.Contains(out, "gomigrate bootstrap") || !strings.Contains(out, "*.up.json") || strings.Contains(out, "gomigrate create") {
+		t.Fatalf("native init=%d %s", code, out)
+	}
+	cfg, err := config.Load(".gomigrate.yaml", true, config.Overrides{}, envFunc(nil), config.ForConnection)
+	if err != nil || cfg.Database.Driver != config.MongoDBDriver || cfg.Database.DSN != "mongodb://localhost:27017/app" || cfg.Migrations.Table != "" || cfg.Migrations.LockTimeout != 0 {
+		t.Fatalf("native starter=%+v error=%v", cfg, err)
+	}
+	if err := os.Remove(".gomigrate.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	out, code = runCLI(t, nil, "--driver", "sqlite", "--dsn", "must-not-create.db", "-o", "json", "bootstrap")
+	env := decode(t, out)
+	if code != ExitError || env.OK || env.Error == nil {
+		t.Fatalf("SQL bootstrap=%d %s", code, out)
+	}
+	if _, err := os.Stat("must-not-create.db"); !os.IsNotExist(err) {
+		t.Fatalf("SQL bootstrap opened a database: %v", err)
+	}
+}
+
+func TestNativeMongoPlanPrinterPreservesCommandStrings(t *testing.T) {
+	commands := []string{
+		`{"insert":"items","documents":[{"value":{"$numberLong":"9007199254740993"}}]}`,
+		`{"createIndexes":"items","indexes":[{"key":{"second":1,"first":-1},"name":"ordered"}]}`,
+	}
+	data := planJSON{DryRun: true, Direction: "up", PlanID: strings.Repeat("a", 64), Migrations: []migrationJSON{{Version: "1", Description: "native", Source: "1_native.up.json", Commands: commands}}}
+	var out bytes.Buffer
+	p := printer{w: &out, command: "up"}
+	p.planData(data, "mongodb")
+	if p.err != nil || !strings.Contains(out.String(), commands[0]+"\n") || !strings.Contains(out.String(), commands[1]+"\n") || strings.Index(out.String(), commands[0]) >= strings.Index(out.String(), commands[1]) {
+		t.Fatalf("native text plan=%s error=%v", &out, p.err)
+	}
+	out.Reset()
+	p.json = true
+	p.planData(data, "mongodb")
+	env := decode(t, out.String())
+	var decoded struct {
+		Migrations []struct {
+			Commands []string `json:"commands"`
+		} `json:"migrations"`
+	}
+	if err := json.Unmarshal(env.Data, &decoded); err != nil || !env.OK || len(decoded.Migrations) != 1 || !reflect.DeepEqual(decoded.Migrations[0].Commands, commands) {
+		t.Fatalf("native JSON plan=%s error=%v", &out, err)
+	}
+}
+
+func TestNativeMongoUnknownCommitOmitsAppliedData(t *testing.T) {
+	data := runJSON{Direction: "up", Applied: []migrationJSON{}}
+	err := errors.Join(migrate.ErrCommitOutcomeUnknown, errors.New("transport fixture failure"))
+	wrapped := withData(err, mongoRunData(data, err))
+	env := errEnvelope("up", wrapped)
+	var out bytes.Buffer
+	if encodeErr := encode(&out, env); encodeErr != nil {
+		t.Fatal(encodeErr)
+	}
+	var raw map[string]json.RawMessage
+	if decodeErr := json.Unmarshal(out.Bytes(), &raw); decodeErr != nil {
+		t.Fatal(decodeErr)
+	}
+	if _, present := raw["data"]; present {
+		t.Fatalf("unknown outcome implied an applied result: %s", &out)
+	}
+	if !errors.Is(wrapped, migrate.ErrCommitOutcomeUnknown) || mongoRunData(data, errors.New("known failure")) == nil {
+		t.Fatal("known/unknown outcomes were conflated")
 	}
 }

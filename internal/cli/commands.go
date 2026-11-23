@@ -20,6 +20,7 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
 
 // File permissions: config may hold credentials, so it is owner-only.
@@ -52,6 +53,12 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			// Quote values so a DSN containing ':', '#' or '*' stays one YAML scalar.
 			body := fmt.Sprintf(config.Template, strconv.Quote(driver), strconv.Quote(dsn), strconv.Quote(dir))
+			if isMongoDB(driver) {
+				if !cmd.Flags().Changed("init-dsn") {
+					dsn = "mongodb://localhost:27017/app"
+				}
+				body = mongoStarterConfig(dsn, dir)
+			}
 			if err := writeNew(path, body, configPerm); err != nil {
 				if errors.Is(err, fs.ErrExist) {
 					return fmt.Errorf("config file %q already exists", path)
@@ -63,6 +70,10 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			p := newPrinter(cmd, g)
 			p.emit(map[string]string{"config": path, "dir": dir}, func() {
+				if isMongoDB(driver) {
+					p.printf("Created %s and %s/\nNext: add native *.up.json command files, run gomigrate lint, then gomigrate bootstrap.\n", path, dir)
+					return
+				}
 				p.printf("Created %s and %s/\nNext: gomigrate create add_users_table\n", path, dir)
 			})
 			return p.result(nil)
@@ -238,6 +249,9 @@ func newUpCmd(g *globals) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
 				p := newPrinter(cmd, g)
+				if s.mongo != nil {
+					return runMongoCommand(ctx, p, s.mongo, mongodb.Request{Direction: migrate.Up, Target: to}, dryRun, showSQL, expectPlan)
+				}
 				if dryRun || showSQL {
 					plan, id, err := s.m.PlanWithID(ctx, to)
 					if err != nil {
@@ -290,6 +304,12 @@ func newDownCmd(g *globals) *cobra.Command {
 			}
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
 				p := newPrinter(cmd, g)
+				if s.mongo != nil {
+					if cmd.Flags().Changed("to-tag") {
+						return fmt.Errorf("MongoDB does not support --to-tag; use --to or --steps: %w", migrate.ErrInvalidArgument)
+					}
+					return runMongoCommand(ctx, p, s.mongo, mongodb.Request{Direction: migrate.Down, Target: target.To, Steps: target.Steps}, dryRun, showSQL, expectPlan)
+				}
 				if dryRun || showSQL {
 					plan, id, err := s.m.PlanDownWithID(ctx, target)
 					if err != nil {
@@ -342,17 +362,27 @@ func newStatusCmd(g *globals) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
-				st, err := s.m.Status(ctx)
+				var data statusJSON
+				var err error
+				if s.mongo != nil {
+					data, err = s.mongo.status(ctx)
+				} else {
+					var st *migrate.Status
+					st, err = s.m.Status(ctx)
+					if err == nil {
+						data = newStatus(st)
+					}
+				}
 				if err != nil {
 					return err
 				}
 				p := newPrinter(cmd, g)
-				p.status(st)
+				p.statusData(data)
 				if p.err != nil {
 					return p.err
 				}
-				if failOnPending && st.Pending > 0 {
-					return fmt.Errorf("%w: %d", ErrPending, st.Pending)
+				if failOnPending && data.Pending > 0 {
+					return fmt.Errorf("%w: %d", ErrPending, data.Pending)
 				}
 				return nil
 			})
@@ -369,7 +399,13 @@ func newValidateCmd(g *globals) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
-				if err := s.m.Validate(ctx); err != nil {
+				var err error
+				if s.mongo != nil {
+					err = s.mongo.validate(ctx)
+				} else {
+					err = s.m.Validate(ctx)
+				}
+				if err != nil {
 					return err
 				}
 				p := newPrinter(cmd, g)

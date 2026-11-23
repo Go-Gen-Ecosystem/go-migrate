@@ -62,14 +62,18 @@ func writeErrorJSON(w io.Writer, command string, err error) {
 
 func (p *printer) plan(s *session, dir migrate.Direction, ms []migrate.Migration, id string, sql bool) {
 	data := newPlan(s.m, dir, ms, id, sql)
+	p.planData(data, s.dialect)
+}
+
+func (p *printer) planData(data planJSON, dialectName string) {
 	p.emit(data, func() {
-		if len(ms) == 0 && len(data.Callbacks) == 0 {
+		if len(data.Migrations) == 0 && len(data.Callbacks) == 0 {
 			p.printf("Nothing to do.\n")
 			p.printf("Plan ID: %s\n", data.PlanID)
 			return
 		}
-		verb := map[migrate.Direction]string{migrate.Up: "apply", migrate.Down: "roll back"}[dir]
-		p.printf("Would %s %d migration(s):\n", verb, len(ms))
+		verb := map[string]string{"up": "apply", "down": "roll back"}[data.Direction]
+		p.printf("Would %s %d migration(s):\n", verb, len(data.Migrations))
 		for _, mj := range data.Migrations {
 			note := ""
 			if mj.Conditional {
@@ -77,7 +81,10 @@ func (p *printer) plan(s *session, dir migrate.Direction, ms []migrate.Migration
 			}
 			p.printf("  %s\t%s%s\n", mj.label(), mj.Source, note)
 			for _, stmt := range mj.Statements {
-				p.planSQL(s.dialect, stmt)
+				p.planSQL(dialectName, stmt)
+			}
+			for _, command := range mj.Commands {
+				p.printf("    %s\n", command)
 			}
 		}
 		if len(data.Callbacks) > 0 {
@@ -86,7 +93,7 @@ func (p *printer) plan(s *session, dir migrate.Direction, ms []migrate.Migration
 		for _, cb := range data.Callbacks {
 			p.printf("  %s\t%s\n", cb.Event, cb.Source)
 			for _, stmt := range cb.Statements {
-				p.planSQL(s.dialect, stmt)
+				p.planSQL(dialectName, stmt)
 			}
 		}
 		p.printf("Plan ID: %s (pass --expect-plan to run exactly this plan)\n", data.PlanID)
@@ -131,8 +138,7 @@ func (p *printer) run(verb string, r *migrate.Result, runErr error) {
 	})
 }
 
-func (p *printer) status(st *migrate.Status) {
-	data := newStatus(st)
+func (p *printer) statusData(data statusJSON) {
 	p.emit(data, func() {
 		tab := tabwriter.NewWriter(p.w, 0, 0, 2, ' ', 0)
 		tw := &printer{w: tab}
@@ -150,12 +156,12 @@ func (p *printer) status(st *migrate.Status) {
 		if p.err = tw.err; p.err != nil {
 			return
 		}
-		current := st.Current
+		current := data.Current
 		if current == "" {
 			current = "none"
 		}
-		p.printf("\nCurrent version: %s | Pending: %d | Dirty: %t\n", current, st.Pending, st.Dirty)
-		if st.CallbackRecoveryRequired {
+		p.printf("\nCurrent version: %s | Pending: %d | Dirty: %t\n", current, data.Pending, data.Dirty)
+		if data.CallbackRecoveryRequired {
 			p.printf("Run-level SQL callbacks need recovery. Inspect their effects before running repair %s --clear-failed.\n", migrate.RunCallbacksRepairKey)
 		}
 	})

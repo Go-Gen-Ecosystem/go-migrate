@@ -9,6 +9,7 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
 
 // This file defines the machine-readable contract shared by `--output json`
@@ -60,7 +61,37 @@ func errorCodes(err error) []string {
 			return []string{c.code}
 		}
 	}
-	return migrate.ErrorCodes(err)
+	base := migrate.ErrorCodes(err)
+	if errors.Is(err, mongodb.ErrNotCommitted) && errors.Is(err, migrate.ErrPlanChanged) && len(base) > 1 {
+		primary := []string{"plan_changed"}
+		for _, code := range base {
+			if code != "plan_changed" {
+				primary = append(primary, code)
+			}
+		}
+		return primary
+	}
+	if len(base) != 1 || base[0] != "error" {
+		return base
+	}
+	// Preserve shared outcomes such as plan_changed and commit_outcome_unknown
+	// above. Native driver details are redacted, but the caller can still
+	// distinguish a definite noncommit from a failed read or bad metadata.
+	for _, native := range []struct {
+		err  error
+		code string
+	}{
+		{mongodb.ErrControlState, "mongodb_control_state"},
+		{mongodb.ErrNotCommitted, "transaction_not_committed"},
+		{mongodb.ErrTimeout, "mongodb_timeout"},
+		{mongodb.ErrNetwork, "mongodb_network"},
+		{mongodb.ErrCommandFailed, "mongodb_command_failed"},
+	} {
+		if errors.Is(err, native.err) {
+			return []string{native.code}
+		}
+	}
+	return base
 }
 
 func newErrorJSON(err error) *errorJSON {
@@ -127,6 +158,9 @@ type migrationJSON struct {
 	// (a partial failure leaves the database dirty).
 	NoTransaction bool     `json:"no_transaction,omitempty"`
 	Statements    []string `json:"statements,omitempty"`
+	// Each command is canonical Extended JSON text. Keeping it as a string
+	// preserves BSON field order across clients that use unordered JSON maps.
+	Commands []string `json:"commands,omitempty"`
 }
 
 func describe(m migrate.Migration) migrationJSON {

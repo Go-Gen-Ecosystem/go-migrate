@@ -202,6 +202,25 @@ func (c *Catalog) Commands(version string, dir migrate.Direction) ([]bson.Raw, e
 	return result, nil
 }
 
+// ExtendedJSON renders the ordered commands for review. Each string contains
+// one canonical Extended JSON document with its original BSON types and field
+// order, including compound index key order.
+func (c *Catalog) ExtendedJSON(version string, dir migrate.Direction) ([]string, error) {
+	commands, err := c.commandsFor(version, dir)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]string, len(commands))
+	for i, command := range commands {
+		text, err := bson.MarshalExtJSON(command, true, false)
+		if err != nil {
+			return nil, fmt.Errorf("mongodb: cannot render command %d for review", i+1)
+		}
+		result[i] = string(text)
+	}
+	return result, nil
+}
+
 // commandsFor is package-private, immutable access for planning/execution.
 // Only the public accessor exposes copies that callers can modify.
 func (c *Catalog) commandsFor(version string, dir migrate.Direction) ([]bson.Raw, error) {

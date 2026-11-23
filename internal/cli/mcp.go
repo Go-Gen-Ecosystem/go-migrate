@@ -17,6 +17,7 @@ import (
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/internal/source"
+	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
 
 // Errors specific to the agent workflow. Their codes are part of the contract.
@@ -34,9 +35,12 @@ var (
 
 var directiveLine = regexp.MustCompile(`(?im)^\s*--\s*\+(?:migrate|goose)\b`)
 
-const mcpInstructions = `gomigrate manages versioned database migrations (PostgreSQL, MySQL, SQLite, SQL Server, Oracle, Db2).
+const mcpInstructions = `gomigrate manages versioned SQL migrations and native MongoDB command catalogs.
 Safe workflow: call status; author changes with create_migration; check them with lint;
-call plan to get the SQL and target-bound plan_id for review. Only the operator who starts
+call plan to get the ordered SQL or Extended JSON commands and target-bound plan_id for review.
+MongoDB command files are authored manually; SQL creation, tags and lint overrides are unsupported.
+Only the operator can bootstrap MongoDB control state through the CLI; no agent tool does so.
+Only the operator who starts
 the server can grant one apply or rollback attempt for that ID. The client acknowledges
 the request with confirm=true and the same plan_id. Without a matching startup grant,
 execution fails with operator_approval_required. If the live plan or target changed,
@@ -115,7 +119,7 @@ func newMCPServer(g *globals, version string, grant *mcpGrant) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "validate", Annotations: readOnly,
 		Description: "Check for drift (edited applied files), missing, out-of-order and failed migrations without changing anything."}, t.validate)
 	mcp.AddTool(s, &mcp.Tool{Name: "plan", Annotations: readOnly,
-		Description: "Dry run: the migrations, exact SQL and plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
+		Description: "Dry run: migrations, exact ordered SQL or native MongoDB Extended JSON commands, and the plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
 	mcp.AddTool(s, &mcp.Tool{Name: "lint", Annotations: readOnly,
 		Description: "Static risk analysis of migration SQL; for mongodb, validate local native command catalogs only without command risk analysis or execution. Needs no database."}, t.lint)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_migration", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)},
@@ -173,7 +177,7 @@ func respond(command string, data any, err error) (*mcp.CallToolResult, envelope
 // withSession runs fn on a database session and responds with its result.
 func (t tools) withSession(ctx context.Context, command string, fn func(context.Context, *session) (any, error)) (*mcp.CallToolResult, envelope, error) {
 	var data any
-	err := t.g.session(ctx, func(ctx context.Context, s *session) error {
+	err := t.g.sessionFor(ctx, command, func(ctx context.Context, s *session) error {
 		var err error
 		data, err = fn(ctx, s)
 		return err
@@ -183,6 +187,9 @@ func (t tools) withSession(ctx context.Context, command string, fn func(context.
 
 func (t tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, envelope, error) {
 	return t.withSession(ctx, "status", func(ctx context.Context, s *session) (any, error) {
+		if s.mongo != nil {
+			return s.mongo.status(ctx)
+		}
 		st, err := s.m.Status(ctx)
 		if err != nil {
 			return nil, err
@@ -193,6 +200,12 @@ func (t tools) status(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*
 
 func (t tools) validate(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, envelope, error) {
 	return t.withSession(ctx, "validate", func(ctx context.Context, s *session) (any, error) {
+		if s.mongo != nil {
+			if err := s.mongo.validate(ctx); err != nil {
+				return nil, err
+			}
+			return map[string]bool{"valid": true}, nil
+		}
 		if err := s.m.Validate(ctx); err != nil {
 			return nil, err
 		}
@@ -217,6 +230,9 @@ func (t tools) plan(ctx context.Context, _ *mcp.CallToolRequest, in planInput) (
 }
 
 func planUp(ctx context.Context, s *session, target string) (planJSON, error) {
+	if s.mongo != nil {
+		return s.mongo.plan(ctx, mongodb.Request{Direction: migrate.Up, Target: target})
+	}
 	ms, id, err := s.m.PlanWithID(ctx, target)
 	if err != nil {
 		return planJSON{}, err
@@ -225,6 +241,12 @@ func planUp(ctx context.Context, s *session, target string) (planJSON, error) {
 }
 
 func planDown(ctx context.Context, s *session, target migrate.DownTarget) (planJSON, error) {
+	if s.mongo != nil {
+		if target.Tag != "" {
+			return planJSON{}, fmt.Errorf("MongoDB native catalogs do not support SQL tags: %w", migrate.ErrInvalidArgument)
+		}
+		return s.mongo.plan(ctx, mongodb.Request{Direction: migrate.Down, Target: target.To, Steps: target.Steps})
+	}
 	ms, id, err := s.m.PlanDownWithID(ctx, target)
 	if err != nil {
 		return planJSON{}, err
@@ -283,6 +305,21 @@ func (t tools) apply(ctx context.Context, _ *mcp.CallToolRequest, in applyInput)
 		}
 	}
 	return t.withSession(ctx, "apply", func(ctx context.Context, s *session) (any, error) {
+		if s.mongo != nil {
+			if in.AllowLintErrors {
+				return nil, fmt.Errorf("MongoDB native catalogs do not support SQL lint overrides: %w", migrate.ErrInvalidArgument)
+			}
+			req := mongodb.Request{Direction: migrate.Up, Target: in.Target}
+			if !confirmed {
+				plan, err := s.mongo.plan(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return plan, errConfirmationRequired
+			}
+			result, err := s.mongo.run(ctx, req, in.PlanID)
+			return mongoRunData(result, err), mongoGrantError(err)
+		}
 		pending, id, err := s.m.PlanWithID(ctx, in.Target)
 		if err != nil {
 			if confirmed && errors.Is(err, migrate.ErrApprovalTarget) {
@@ -318,6 +355,21 @@ func (t tools) rollback(ctx context.Context, _ *mcp.CallToolRequest, in rollback
 	}
 	return t.withSession(ctx, "rollback", func(ctx context.Context, s *session) (any, error) {
 		target := migrate.DownTarget{Steps: in.Steps, To: in.To, Tag: in.ToTag}
+		if s.mongo != nil {
+			if target.Tag != "" {
+				return nil, fmt.Errorf("MongoDB native catalogs do not support SQL tags: %w", migrate.ErrInvalidArgument)
+			}
+			req := mongodb.Request{Direction: migrate.Down, Target: target.To, Steps: target.Steps}
+			if !confirmed {
+				plan, err := s.mongo.plan(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return plan, errConfirmationRequired
+			}
+			result, err := s.mongo.run(ctx, req, in.PlanID)
+			return mongoRunData(result, err), mongoGrantError(err)
+		}
 		if !confirmed {
 			plan, err := planDown(ctx, s, target)
 			if err != nil {
@@ -328,6 +380,15 @@ func (t tools) rollback(ctx context.Context, _ *mcp.CallToolRequest, in rollback
 		res, err := s.m.Down(ctx, target, migrate.ExpectTargetPlan(in.PlanID))
 		return newRun(res), err
 	})
+}
+
+// Lost target identity invalidates an approved grant. A cancellation or timeout
+// remains a cancellation/timeout, with its original sentinel identities intact.
+func mongoGrantError(err error) error {
+	if errors.Is(err, migrate.ErrApprovalTarget) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return errors.Join(migrate.ErrPlanChanged, err)
+	}
+	return err
 }
 
 // lintErrors returns error-severity findings for migrations in plan.

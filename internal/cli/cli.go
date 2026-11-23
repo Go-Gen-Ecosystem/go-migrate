@@ -97,7 +97,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	g := &globals{stderr: stderr, getenv: getenv}
 	root := &cobra.Command{
 		Use:           "gomigrate",
-		Short:         "Versioned SQL and Go migrations for PostgreSQL, MySQL, SQLite, SQL Server, Oracle and Db2",
+		Short:         "Versioned database migrations for six SQL engines and MongoDB replica sets",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -108,7 +108,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlserver | oracle | db2 | mongodb (MongoDB catalog validation only; inferred from the DSN when omitted)")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlserver | oracle | db2 | mongodb (inferred from the DSN when omitted)")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
 	pf.StringSliceVar(&g.overrides.Contexts, "context", nil, "active contexts for Context-targeted migrations (repeatable)")
@@ -122,7 +122,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	root.AddCommand(
 		newInitCmd(g), newCreateCmd(g), newUpCmd(g), newDownCmd(g), newRedoCmd(g),
 		newStatusCmd(g), newValidateCmd(g), newRepairCmd(g), newMarkAppliedCmd(g),
-		newBaselineCmd(g), newTagCmd(g), newLintCmd(g), newMCPCmd(g, version),
+		newBaselineCmd(g), newTagCmd(g), newLintCmd(g), newMCPCmd(g, version), newBootstrapCmd(g),
 	)
 	return root, g
 }
@@ -131,11 +131,17 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 type session struct {
 	db      *sql.DB
 	m       *migrate.Migrator
+	mongo   *mongoSession
 	cfg     config.Config
 	dialect string
 }
 
-func (s *session) Close() error { return s.db.Close() }
+func (s *session) Close() error {
+	if s.mongo != nil {
+		return s.mongo.close()
+	}
+	return s.db.Close()
+}
 
 func (g *globals) loadConfig(use config.Use) (config.Config, error) {
 	path, explicit := g.configPath, g.configPath != ""
@@ -150,13 +156,19 @@ func (g *globals) loadConfig(use config.Use) (config.Config, error) {
 	return config.Load(path, explicit, overrides, g.getenv, use)
 }
 
-func (g *globals) open(ctx context.Context) (*session, error) {
+func (g *globals) open(ctx context.Context, operation string) (*session, error) {
 	if out := strings.ToLower(g.output); out != "text" && out != "json" {
 		return nil, fmt.Errorf("invalid --output %q (text, json)", g.output)
 	}
 	cfg, err := g.loadConfig(config.ForConnection)
 	if err != nil {
 		return nil, err
+	}
+	if isMongoDB(cfg.Database.Driver) {
+		return g.openMongo(ctx, cfg, operation)
+	}
+	if operation == "bootstrap" {
+		return nil, fmt.Errorf("bootstrap requires the mongodb driver: %w", migrate.ErrInvalidArgument)
 	}
 	if !g.remoteSource() {
 		if st, err := os.Stat(cfg.Migrations.Dir); err != nil || !st.IsDir() {
@@ -240,12 +252,12 @@ func (g *globals) logger() (halolog.Logger, error) {
 
 // withSession runs fn with a session for a cobra command.
 func (g *globals) withSession(cmd *cobra.Command, fn func(context.Context, *session) error) error {
-	return g.session(cmd.Context(), fn)
+	return g.sessionFor(cmd.Context(), cmd.Name(), fn)
 }
 
-// session opens a session, runs fn, and always closes the database.
-func (g *globals) session(ctx context.Context, fn func(context.Context, *session) error) (err error) {
-	s, err := g.open(ctx)
+// sessionFor opens the database for one supported operation.
+func (g *globals) sessionFor(ctx context.Context, operation string, fn func(context.Context, *session) error) (err error) {
+	s, err := g.open(ctx, operation)
 	if err != nil {
 		return err
 	}

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"strings"
 
@@ -15,7 +14,6 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
-	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
 
 // ExitLint is the exit code when lint findings reach the --fail-on level.
@@ -105,16 +103,7 @@ func ghProperty(s string) string {
 
 func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migrate.Finding, error) {
 	if isMongoDB(cfg.Database.Driver) {
-		if g.remoteSource() {
-			return nil, fmt.Errorf("MongoDB command validation requires a local directory; selected remote sources provide SQL only: %w", migrate.ErrInvalidArgument)
-		}
-		if len(cfg.Migrations.Contexts) != 0 || len(cfg.Migrations.Labels) != 0 || len(cfg.Migrations.Placeholders) != 0 {
-			return nil, fmt.Errorf("MongoDB command validation does not support SQL contexts, labels or placeholders: %w", migrate.ErrInvalidArgument)
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		_, err := mongodb.OpenCatalog(os.DirFS(cfg.Migrations.Dir))
+		_, err := g.mongoCatalog(ctx, cfg.Migrations)
 		return nil, err
 	}
 	return migrate.Lint(cfg.Database.Driver, g.migrationSourceOptions(ctx, cfg.Migrations)...)

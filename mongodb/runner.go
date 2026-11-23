@@ -163,6 +163,11 @@ func (r *Runner) executeFenced(ctx context.Context, deployment string, req Reque
 		return Plan{}, err
 	}
 	plan, err := makePlan(r.catalog, deployment, r.db.Name(), control.identity.Hex(), control.revision, history, req)
+	if errors.Is(err, migrate.ErrNotEnoughApplied) {
+		// A reviewed rollback may have been applied since approval. The same
+		// selector can no longer produce the approved plan.
+		return Plan{}, errors.Join(migrate.ErrPlanChanged, err)
+	}
 	if err != nil {
 		return Plan{}, err
 	}

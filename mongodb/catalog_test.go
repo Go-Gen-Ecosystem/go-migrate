@@ -47,6 +47,25 @@ func keys(t *testing.T, doc bson.Raw) []string {
 	return result
 }
 
+func TestExtendedJSONPreviewRoundTripsOrderedBSON(t *testing.T) {
+	const body = `[{"createIndexes":"items","indexes":[{"name":"compound","key":{"z":1,"a":-1}}]},{"insert":"items","documents":[{"x":{"$numberLong":"9007199254740993"}}]}]`
+	c := openCatalog(t, map[string]string{"1_index.up.json": body})
+	preview, err := c.ExtendedJSON("1", migrate.Up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := c.Commands("1", migrate.Up)
+	if err != nil || len(actual) != len(preview) {
+		t.Fatalf("preview has %d commands, catalog has %d, err=%v", len(preview), len(actual), err)
+	}
+	for i, text := range preview {
+		var got bson.Raw
+		if err := bson.UnmarshalExtJSON([]byte(text), true, &got); err != nil || !bytes.Equal(got, actual[i]) {
+			t.Fatalf("command %d changed BSON order or type in preview: err=%v", i+1, err)
+		}
+	}
+}
+
 func TestCatalogPreservesOrderedTypedCommandsAndNumericVersions(t *testing.T) {
 	const up = `[
 {"insert":"items","documents":[{"_id":{"$oid":"507f1f77bcf86cd799439011"},"counter":{"$numberLong":"9007199254740993"},"small":{"$numberInt":"2"},"money":{"$numberDecimal":"1.2300"},"when":{"$date":{"$numberLong":"1700000000000"}},"data":{"$binary":{"base64":"AQID","subType":"80"}},"rx":{"$regularExpression":{"pattern":"^x","options":"i"}},"stamp":{"$timestamp":{"t":3,"i":7}},"nothing":null}],"ordered":true},

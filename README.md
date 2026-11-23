@@ -9,6 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
+The development branch also runs native MongoDB command catalogs on replica sets through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -295,7 +296,7 @@ m, err := migrate.New(db, "postgres", migrate.WithPkger("/migrations", pkger.Wal
 
 ## Migration files
 
-### MongoDB command catalogs
+### MongoDB replica-set migrations
 
 `gomigrate lint --driver mongodb --dir migrations` validates a local catalog
 offline. Each `VERSION_description.up.json` file contains an ordered JSON
@@ -350,6 +351,25 @@ commands. This Go API targets replica sets that expose
 `replSetGetConfig`. MongoDB excludes Atlas M0 and Flex clusters from that
 command. The CLI and MCP `lint` commands can validate the files offline.
 [MongoDB command availability](https://www.mongodb.com/docs/manual/reference/command/replSetGetConfig/)
+
+Set `GOMIGRATE_DSN` to a MongoDB URI with an explicit target database.
+Bootstrap the history once, then review the commands and plan ID for each run.
+Each element of the JSON preview's `commands` array is a canonical Extended
+JSON string so that consumers preserve BSON field order.
+
+```sh
+gomigrate bootstrap
+gomigrate up --dry-run --output json
+gomigrate up --expect-plan "$APPROVED_UP_PLAN_ID"
+gomigrate down --dry-run --output json
+gomigrate down --expect-plan "$APPROVED_DOWN_PLAN_ID"
+```
+
+For an agent, start `gomigrate mcp --approve-apply "$APPROVED_UP_PLAN_ID"`
+after review. The existing one-use grant limits execution to the approved
+operation and target. The operator runs `bootstrap` directly. MongoDB supports
+`insert`, `update`, `delete`, `create` and `createIndexes` within the server's
+transaction restrictions.
 
 ### SQL migrations
 
