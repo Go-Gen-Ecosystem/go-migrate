@@ -525,8 +525,54 @@ DROP CONSTRAINT person_email_unique
 ```
 
 The compiler checks named node range indexes and node property uniqueness
-constraints. Credentials are optional for lint. The MCP `lint` tool accepts
-the same catalog. Database execution and recovery are pending.
+constraints. Neither the CLI nor the MCP `lint` tool needs database
+credentials to check a catalog.
+
+### Execute a Neo4j schema migration in Go
+
+Pass an official Neo4j Go driver, an explicit database and an `fs.FS` to
+`neo4j.NewRunner`. The caller owns the driver. An operator calls
+`Initialize(ctx)` to provision the protected history and schema objects.
+
+```go
+runner, err := neo4j.NewRunner(driver, "neo4j", os.DirFS("migrations"))
+if err != nil {
+    return err
+}
+plan, err := runner.Plan(ctx, migrate.Up)
+if err != nil {
+    return err
+}
+// reviewedID comes from a review of plan.Cypher for this database.
+if plan.ID != reviewedID {
+    return migrate.ErrPlanChanged
+}
+_, err = runner.Execute(ctx, migrate.Up, reviewedID)
+return err
+```
+
+Each plan covers one schema change. It binds both catalog directions, the
+observed schema, the connection route and the physical database to the
+approval. Changing the endpoint requires a fresh plan. The same database
+retains its migration history across that change.
+
+Bootstrap creates a unique key for the control node and a permanent index
+that identifies this installation. Each migration replaces a separate,
+single-use index in the same schema transaction as the reviewed Cypher.
+Two transactions trying to drop the same original index cannot both commit.
+
+Use `InspectClaim(ctx)` after an interrupted run. `Resume(ctx)` can
+complete the history entry once the successor index and expected application
+schema are visible. For a create, it waits for the application index to reach
+`ONLINE`. If only the original index is visible, recovery leaves the claim
+open. A transaction on the old connection could still commit. Run independent
+schema administration in a separate window and reserve the `GoMigrateControl` label and
+`gomigrate_` schema names for the runner. Transactions without a caller
+deadline have a one-minute timeout. The runner stores the history in one node
+and rewrites its bounded snapshot on each transition. It reserves space for
+completion before dispatch. The limit is 16 MiB or 100,000 events, whichever
+comes first. The native fixture covers Neo4j Community
+5.26 on one writer. [Neo4j transactions](https://neo4j.com/docs/go-manual/current/transactions/)
 
 ## SQLite driver selection
 

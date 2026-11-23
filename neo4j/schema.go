@@ -29,7 +29,7 @@ const (
 
 // Statement is a typed schema change and its exact canonical Cypher. Properties
 // retain their declared order. Drop operations have no label or properties: the
-// future executor must verify the existing named object's actual schema/type.
+// executor verifies the existing named object's physical identity and schema.
 type Statement struct {
 	Kind       Kind
 	Name       string
@@ -63,6 +63,11 @@ func compileStatement(data []byte) (Statement, error) {
 		return Statement{}, err
 	}
 	code = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(code), ";"))
+	for i := range len(code) {
+		if code[i] >= utf8.RuneSelf {
+			return Statement{}, unsupportedSchema()
+		}
+	}
 	if match := dropSchema.FindStringSubmatch(code); match != nil {
 		kind := DropIndex
 		if strings.EqualFold(match[1], "CONSTRAINT") {

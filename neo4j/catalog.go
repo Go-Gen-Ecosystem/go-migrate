@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package neo4j validates a restricted native, versioned Cypher schema catalog.
-// It does not connect to Neo4j or claim online migration/recovery support.
+// Package neo4j plans and runs versioned node index and uniqueness constraint
+// migrations. ParseCatalog and ValidateCatalog can be used offline.
 package neo4j
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -24,7 +25,7 @@ import (
 // Migration is an independent metadata snapshot. Checksum is SHA-256 of the
 // exact canonical Up Cypher, covering ordered, case-sensitive schema identifiers.
 // Keyword case, alias spelling, comments and whitespace do not change it. Down
-// is excluded, as in SQL catalogs; a future execution approval must bind Down too.
+// is excluded, as in SQL catalogs. A rollback plan binds the selected Down Cypher.
 type Migration struct {
 	Version, Description, Checksum string
 	UpFile, DownFile               string
@@ -35,6 +36,7 @@ type Migration struct {
 type Catalog struct {
 	migrations []Migration
 	statements map[string]statementPair
+	digest     string
 }
 
 type statementPair struct{ up, down Statement }
@@ -149,7 +151,25 @@ func ParseCatalog(fsys fs.FS) (*Catalog, error) {
 		catalog.statements[pair.metadata.Version] = pair.statements
 	}
 	slices.SortFunc(catalog.migrations, func(a, b Migration) int { return source.Compare(a.Version, b.Version) })
+	catalog.digest = catalogDigest(catalog)
 	return catalog, nil
+}
+
+// Compute the immutable part of the approval once, in version order. The Up
+// checksum already covers the canonical statement. Include exact Down Cypher
+// and source paths so an edited rollback or renamed file requires review.
+func catalogDigest(c *Catalog) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte("go-migrate/neo4j/catalog/v1\x00"))
+	var length [8]byte
+	for _, m := range c.migrations {
+		for _, field := range [...]string{m.Version, m.UpFile, m.DownFile, m.Checksum, c.statements[m.Version].down.Cypher} {
+			binary.BigEndian.PutUint64(length[:], uint64(len(field)))
+			_, _ = h.Write(length[:])
+			_, _ = h.Write([]byte(field))
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // ValidateCatalog checks native schema migrations without a database connection.

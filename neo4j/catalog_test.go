@@ -19,6 +19,28 @@ import (
 const indexCypher = "CREATE RANGE INDEX person_email FOR (p:Person) ON (p.email)"
 const uniqueCypher = "CREATE CONSTRAINT person_id FOR (person:Person) REQUIRE person.id IS UNIQUE"
 
+func TestCatalogApprovalDigestBindsBothDirectionsAndFileIdentity(t *testing.T) {
+	parse := func(fsys fs.FS) string {
+		t.Helper()
+		c, err := ParseCatalog(fsys)
+		if err != nil || len(c.digest) != 64 {
+			t.Fatalf("catalog digest unavailable: %v", err)
+		}
+		return c.digest
+	}
+	down := "DROP INDEX person_email"
+	original := parse(migrationFS(indexCypher, down))
+	if original != parse(migrationFS("// a comment\n"+indexCypher, "drop index person_email;")) {
+		t.Fatal("equivalent canonical catalog changed its digest")
+	}
+	renamed := fstest.MapFS{"new/1_person.up.cypher": {Data: []byte(indexCypher)}, "new/1_person.down.cypher": {Data: []byte(down)}}
+	for _, other := range []fstest.MapFS{renamed, migrationFS(uniqueCypher, down), migrationFS(indexCypher, "DROP INDEX another"), migrationFS(indexCypher, "")} {
+		if original == parse(other) {
+			t.Fatal("changed catalog retained its approval digest")
+		}
+	}
+}
+
 func migrationFS(up, down string) fstest.MapFS {
 	f := fstest.MapFS{"1_person.up.cypher": {Data: []byte(up)}}
 	if down != "" {
