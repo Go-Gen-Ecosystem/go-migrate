@@ -401,6 +401,18 @@ Supporting rules:
 - **Preconditions:** `HALT` fails the run, `MARK_RAN` records the migration without running it, and `CONTINUE` leaves it pending. Plans flag such migrations as `conditional`.
 - **Callbacks** appear in `--sql` plans (they run even when nothing is pending), are covered by the plan ID and are linted.
 
+## SQLite driver selection
+
+`sqlite` and its `sqlite3` alias use the pure-Go driver in the CLI. A build
+with CGO enabled also accepts `--driver sqlite3-cgo` to use
+`github.com/mattn/go-sqlite3`. Both enter the same SQLite migration engine
+and use the same on-disk history and cross-process lock.
+
+In a Go application using the CGO driver, import
+`github.com/mattn/go-sqlite3`, open the pool with `sql.Open("sqlite3", dsn)`
+and pass it to `migrate.New(db, "sqlite3-cgo", opts...)`. A CGO build
+requires a C compiler. [Driver installation](https://github.com/mattn/go-sqlite3#installation)
+
 ## SQL Server
 
 Use `sqlserver` as the dialect or a `sqlserver://` URL in `GOMIGRATE_DSN`. A library

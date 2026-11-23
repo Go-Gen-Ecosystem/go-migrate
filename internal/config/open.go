@@ -56,7 +56,11 @@ func open(ctx context.Context, db Database, withEndpoint bool) (*sql.DB, string,
 	if err != nil {
 		return nil, "", "", err
 	}
-	conn, endpoint, err := preparePool(name, dsn, withEndpoint)
+	poolName := name
+	if name == dialect.SQLite && sqliteCGOSelected(db) {
+		poolName = SQLiteCGODriver
+	}
+	conn, endpoint, err := preparePool(poolName, dsn, withEndpoint)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -78,6 +82,9 @@ func open(ctx context.Context, db Database, withEndpoint bool) (*sql.DB, string,
 	defer cancel()
 	if err := conn.PingContext(pctx); err != nil {
 		_ = conn.Close()
+		if poolName == SQLiteCGODriver {
+			return nil, "", "", sqliteCGOConnectError(pctx, err)
+		}
 		return nil, "", "", connectError(pctx, db, name, err)
 	}
 	return conn, name, endpoint, nil
@@ -128,6 +135,8 @@ func connectError(ctx context.Context, db Database, name string, err error) erro
 
 func openPool(name, dsn string) (*sql.DB, error) {
 	switch name {
+	case SQLiteCGODriver:
+		return openSQLiteCGOPool(dsn)
 	case dialect.Oracle:
 		return openOraclePool(dsn)
 	case dialect.DB2:
@@ -158,7 +167,11 @@ func Resolve(db Database) (string, string, error) {
 	case dialect.DB2:
 		dsn, err = db2DSN(db)
 	default:
-		dsn, err = sqliteDSN(db)
+		if sqliteCGOSelected(db) {
+			dsn, err = sqliteCGODSN(db)
+		} else {
+			dsn, err = sqliteDSN(db)
+		}
 	}
 	return d.Name(), dsn, err
 }

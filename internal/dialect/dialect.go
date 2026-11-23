@@ -124,14 +124,14 @@ var dialects = map[string]*Dialect{
 }
 
 // Lookup returns the dialect for a driver or dialect name. Common aliases
-// (postgresql, pgx, mariadb, sqlite3, mssql, oracledb) are accepted.
+// (postgresql, pgx, mariadb, sqlite3, sqlite3-cgo, mssql, oracledb) are accepted.
 func Lookup(name string) (*Dialect, error) {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "postgres", "postgresql", "pgx":
 		return dialects[Postgres], nil
 	case "mysql", "mariadb":
 		return dialects[MySQL], nil
-	case "sqlite", "sqlite3":
+	case "sqlite", "sqlite3", "sqlite3-cgo":
 		return dialects[SQLite], nil
 	case "sqlserver", "mssql":
 		return dialects[SQLServer], nil
