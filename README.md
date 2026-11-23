@@ -926,7 +926,45 @@ and `TIMESTAMP`. It folds unquoted names to uppercase and preserves quoted
 case, so `events` and `"EVENTS"` identify the same table, while `"events"`
 identifies another table. `catalog.Statement(version, migrate.Up)` returns
 the typed statement. Its `SQL()` method renders the SQL covered by the Up
-checksum. Database execution and rollback on Firebird are pending.
+checksum.
+
+The native Go runner applies one approved version per transaction on Firebird
+5, SQL dialect 3, through a UTF8 connection. Give it a `*sql.DB` for the
+writable database and the compiled catalog. An operator calls
+`runner.Initialize(ctx)` to provision two control tables. Reserve
+`GOMIGRATE_FB_CONTROL` and `GOMIGRATE_FB_HISTORY` for the runner.
+The CLI and MCP Firebird profiles currently provide offline lint.
+
+```go
+runner, err := firebird.NewRunner(db, catalog)
+if err != nil {
+    return err
+}
+plan, err := runner.Plan(ctx, migrate.Up)
+if err != nil || plan.Version == "" {
+    return err
+}
+// The operator reviews plan.SQL and the target, and supplies approvedID.
+_, err = runner.Execute(ctx, migrate.Up, approvedID)
+return err
+```
+
+The runner locks the journal row, checks the approval, and commits the table
+change and its receipt together. Down needs `SELECT` and `DROP` privileges
+on the table. It references the table without fetching application rows and
+checks its physical identity and definition before dropping it. Down uses a
+Firebird `SNAPSHOT TABLE STABILITY` transaction. Other schema changes may wait
+until that transaction ends. When the driver reports a conflict while acquiring
+the journal lock, `firebird.ErrCoordinatorBusy` means the attempt stopped
+before dispatch. Generate a fresh plan after the competing run finishes.
+Database-wide DDL
+triggers can dispatch external work or commit autonomous writes independently.
+A lost commit reply returns `migrate.ErrCommitOutcomeUnknown`. On reconnect, call
+`runner.Receipt(ctx, approvedID)` to look up the committed operation, including
+after a subsequent rollback. An absent receipt describes that read snapshot.
+A fresh execution checks the plan under the same database lock. A backup
+restore or physical database replacement requires a new assessment of the
+target and the recorded table identities.
 
 ### Lint behavior
 
