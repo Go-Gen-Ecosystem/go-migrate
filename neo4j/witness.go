@@ -42,6 +42,8 @@ const (
 
 var (
 	witnessToken      = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	markerToken       = regexp.MustCompile(`^(?:[0-9a-f]{32}|c[0-9a-f]{32})$`)
+	cancelMarkerToken = regexp.MustCompile(`^c[0-9a-f]{32}$`)
 	objectIdentifier  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 	objectFingerprint = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
@@ -76,14 +78,39 @@ func bootstrapGenesis(ctx context.Context, tx graphTx, identity, witness string)
 // The caller must commit this explicit schema transaction exactly once. Any
 // failure must roll it back; no compensating DDL or automatic replay is safe.
 func moveWitness(ctx context.Context, tx graphTx, previous, next string, st Statement, expectedFingerprint string) error {
-	if err := witnessInputs(ctx, tx, previous); err != nil {
+	if err := fenceWitness(ctx, tx, previous, next, "", st, expectedFingerprint); err != nil {
 		return err
 	}
-	if !witnessToken.MatchString(next) || previous == next || !objectFingerprint.MatchString(expectedFingerprint) {
+	return tx.exec(ctx, st.Cypher, nil)
+}
+
+// Cancellation consumes the same predecessor as dispatch, without issuing any
+// application DDL. The journal binds cancellation to identity and claim token.
+func cancelWitness(ctx context.Context, tx graphTx, previous, success, cancellation string, st Statement, expectedFingerprint string) error {
+	if !witnessToken.MatchString(success) || !cancelMarkerToken.MatchString(cancellation) {
+		return schemaEvidenceError()
+	}
+	return fenceWitness(ctx, tx, previous, cancellation, success, st, expectedFingerprint)
+}
+
+func cancellationToken(identity, claimToken string) string {
+	if !witnessToken.MatchString(identity) || !witnessToken.MatchString(claimToken) {
+		return ""
+	}
+	digest := sha256.Sum256([]byte("go-migrate/neo4j/cancellation/v1\x00" + identity + "\x00" + claimToken))
+	return "c" + hex.EncodeToString(digest[:16])
+}
+
+func fenceWitness(ctx context.Context, tx graphTx, previous, next, forbiddenSuccess string, st Statement, expectedFingerprint string) error {
+	if err := markerInputs(ctx, tx, previous); err != nil {
+		return err
+	}
+	validNext := witnessToken.MatchString(next) && forbiddenSuccess == "" || cancelMarkerToken.MatchString(next) && witnessToken.MatchString(forbiddenSuccess)
+	if !validNext || previous == next || previous == forbiddenSuccess || !objectFingerprint.MatchString(expectedFingerprint) {
 		return schemaEvidenceError()
 	}
 	compiled, err := compileStatement([]byte(st.Cypher))
-	if err != nil || compiled.Kind != st.Kind || compiled.Name != st.Name || compiled.Label != st.Label || !slices.Equal(compiled.Properties, st.Properties) || compiled.Cypher != st.Cypher {
+	if err != nil || !sameStatement(compiled, st) {
 		return schemaEvidenceError()
 	}
 	oldExists, err := inspectWitness(ctx, tx, previous)
@@ -100,6 +127,9 @@ func moveWitness(ctx context.Context, tx graphTx, previous, next string, st Stat
 	if nextExists {
 		return schemaEvidenceError()
 	}
+	if err := requireSuccessAbsent(ctx, tx, forbiddenSuccess); err != nil {
+		return err
+	}
 	if err := verifyApprovedSchema(ctx, tx, st, expectedFingerprint); err != nil {
 		return err
 	}
@@ -114,7 +144,21 @@ func moveWitness(ctx context.Context, tx graphTx, previous, next string, st Stat
 	if err := verifyApprovedSchema(ctx, tx, st, expectedFingerprint); err != nil {
 		return err
 	}
-	return tx.exec(ctx, st.Cypher, nil)
+	return requireSuccessAbsent(ctx, tx, forbiddenSuccess)
+}
+
+func requireSuccessAbsent(ctx context.Context, tx graphTx, success string) error {
+	if success == "" {
+		return nil
+	}
+	exists, err := inspectWitness(ctx, tx, success)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return schemaEvidenceError()
+	}
+	return nil
 }
 
 func verifyApprovedSchema(ctx context.Context, tx graphTx, st Statement, expected string) error {
@@ -135,6 +179,13 @@ func witnessInputs(ctx context.Context, tx graphTx, token string) error {
 	return ctx.Err()
 }
 
+func markerInputs(ctx context.Context, tx graphTx, token string) error {
+	if ctx == nil || tx == nil || !markerToken.MatchString(token) {
+		return schemaEvidenceError()
+	}
+	return ctx.Err()
+}
+
 func witnessCreate(token string) string {
 	return markerCreate(witnessPrefix, "w_", token)
 }
@@ -144,6 +195,9 @@ func inspectWitness(ctx context.Context, tx graphTx, token string) (bool, error)
 }
 
 func inspectGenesis(ctx context.Context, tx graphTx, identity string) (bool, error) {
+	if err := witnessInputs(ctx, tx, identity); err != nil {
+		return false, err
+	}
 	return inspectTokenMarker(ctx, tx, identity, genesisPrefix, "g_")
 }
 
@@ -154,7 +208,7 @@ func markerCreate(prefix, propertyPrefix, token string) string {
 }
 
 func inspectTokenMarker(ctx context.Context, tx graphTx, token, prefix, propertyPrefix string) (bool, error) {
-	if err := witnessInputs(ctx, tx, token); err != nil {
+	if err := markerInputs(ctx, tx, token); err != nil {
 		return false, err
 	}
 	obj, err := inspectNamedSchema(ctx, tx, prefix+token, true)

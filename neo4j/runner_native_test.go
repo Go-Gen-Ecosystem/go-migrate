@@ -344,6 +344,8 @@ type nativeBoltRelay struct {
 	mu                     sync.Mutex
 	connections            map[net.Conn]struct{}
 	pattern                []byte
+	observer               []byte
+	observedRuns           int
 	armed, faulted         bool
 	applicationRuns        int
 	problem                bool
@@ -449,6 +451,14 @@ func (p *nativeBoltRelay) arm(cypher string) {
 
 func (p *nativeBoltRelay) count() int { p.mu.Lock(); defer p.mu.Unlock(); return p.applicationRuns }
 
+func (p *nativeBoltRelay) watch(cypher string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.observer = nativeBoltRunPrefix(cypher)
+}
+
+func (p *nativeBoltRelay) watched() int { p.mu.Lock(); defer p.mu.Unlock(); return p.observedRuns }
+
 func (p *nativeBoltRelay) releaseOriginal() { p.releaseOnce.Do(func() { close(p.release) }) }
 
 func nativeBoltForward(conn net.Conn, data []byte) error {
@@ -493,6 +503,19 @@ func (p *nativeBoltRelay) clientPump(pair *nativeBoltPair) {
 		base := total - int64(len(tail))
 		holdAt := -1
 		p.mu.Lock()
+		if len(p.observer) != 0 {
+			for from := 0; from < len(combined); {
+				i := bytes.Index(combined[from:], p.observer)
+				if i < 0 {
+					break
+				}
+				i += from
+				if base+int64(i+len(p.observer)) > total {
+					p.observedRuns++
+				}
+				from = i + len(p.observer)
+			}
+		}
 		if p.armed {
 			for from := 0; from < len(combined); {
 				i := bytes.Index(combined[from:], p.pattern)
@@ -527,7 +550,7 @@ func (p *nativeBoltRelay) clientPump(pair *nativeBoltPair) {
 				}
 			}
 		}
-		keep := max(len(p.pattern)-1, len(commit)-1)
+		keep := max(len(p.pattern)-1, len(p.observer)-1, len(commit)-1)
 		p.mu.Unlock()
 		total += int64(n)
 		tail = append([]byte(nil), combined[max(0, len(combined)-keep):]...)

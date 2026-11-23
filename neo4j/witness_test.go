@@ -412,3 +412,146 @@ func TestWitnessOnlyDispatchesCanonicalKeywordText(t *testing.T) {
 		}
 	}
 }
+
+func TestCancellationTokenIsDeterministicAndDisjoint(t *testing.T) {
+	token := cancellationToken(previousWitness, nextWitness)
+	if token != "c847ba59486683d702cb91a6063af1329" || !markerToken.MatchString(token) || witnessToken.MatchString(token) {
+		t.Fatalf("invalid cancellation token: %s", token)
+	}
+	if cancellationToken(previousWitness, nextWitness) != token || cancellationToken(nextWitness, previousWitness) == token || cancellationToken(strings.Repeat("a", 32), nextWitness) == token {
+		t.Fatal("cancellation token omitted identity, claim or deterministic domain binding")
+	}
+	for _, invalid := range []string{"", token, strings.ToUpper(previousWitness), previousWitness + "`"} {
+		if cancellationToken(invalid, nextWitness) != "" || cancellationToken(previousWitness, invalid) != "" {
+			t.Fatal("invalid identity/claim token accepted")
+		}
+	}
+}
+
+func TestCancelWitnessNeverExecutesApplicationDDL(t *testing.T) {
+	for _, command := range []string{
+		"CREATE RANGE INDEX app FOR (n:Person) ON (n.id)",
+		"CREATE CONSTRAINT app FOR (n:Person) REQUIRE n.id IS UNIQUE",
+		"DROP INDEX app", "DROP CONSTRAINT app",
+	} {
+		t.Run(command, func(t *testing.T) {
+			f := newWitnessFixture()
+			st := witnessStatement(t, command)
+			if st.Kind == DropIndex || st.Kind == DropConstraint {
+				var owner any
+				if st.Kind == DropConstraint {
+					owner = st.Name
+					f.constraints[st.Name] = []*bolt.Record{constraintRecord(st.Name, "Person", []string{"id"})}
+				}
+				f.indexes[st.Name] = []*bolt.Record{indexRecord(st.Name, "Person", []string{"id"}, owner)}
+			}
+			before, err := inspectStatement(t.Context(), f, st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			canceled := cancellationToken(strings.Repeat("a", 32), nextWitness)
+			err = cancelWitness(t.Context(), f, previousWitness, nextWitness, canceled, st, schemaFingerprint(before))
+			want := []string{"DROP INDEX " + quoteIdentifier(witnessPrefix+previousWitness), witnessCreate(canceled)}
+			if err != nil || !reflect.DeepEqual(f.executed, want) {
+				t.Fatalf("cancellation issued application DDL or wrong fence: writes=%v error=%v", f.executed, err)
+			}
+		})
+	}
+}
+
+func TestCanceledWitnessCanFenceLaterDispatch(t *testing.T) {
+	f := newWitnessFixture()
+	canceled := cancellationToken(previousWitness, nextWitness)
+	delete(f.indexes, witnessPrefix+previousWitness)
+	f.indexes[witnessPrefix+canceled] = []*bolt.Record{indexRecord(witnessPrefix+canceled, witnessLabel, []string{"w_" + canceled}, nil)}
+	if exists, err := inspectWitness(t.Context(), f, canceled); !exists || err != nil {
+		t.Fatalf("canceled marker cannot be inspected: %v", err)
+	}
+	if _, err := inspectGenesis(t.Context(), f, canceled); err == nil {
+		t.Fatal("cancellation marker accepted as control identity")
+	}
+	st := witnessStatement(t, "CREATE RANGE INDEX app FOR (n:Person) ON (n.id)")
+	if err := moveWitness(t.Context(), f, canceled, nextWitness, st, schemaFingerprint(schemaObject{})); err != nil || len(f.executed) != 3 || f.executed[0] != "DROP INDEX "+quoteIdentifier(witnessPrefix+canceled) {
+		t.Fatalf("later dispatch cannot consume canceled marker: writes=%v error=%v", f.executed, err)
+	}
+	f.executed = nil
+	secondCancel := cancellationToken(strings.Repeat("a", 32), nextWitness)
+	if err := cancelWitness(t.Context(), f, canceled, nextWitness, secondCancel, st, schemaFingerprint(schemaObject{})); err != nil || len(f.executed) != 2 {
+		t.Fatalf("later cancellation cannot consume canceled marker: writes=%v error=%v", f.executed, err)
+	}
+}
+
+func TestCancelWitnessRejectsStaleOrSuccessfulClaims(t *testing.T) {
+	st := witnessStatement(t, "DROP INDEX app")
+	canceled := cancellationToken(strings.Repeat("a", 32), nextWitness)
+	for _, tc := range []struct {
+		name       string
+		change     func(*witnessFixture)
+		wantWrites int
+	}{
+		{"original already succeeded", func(f *witnessFixture) {
+			f.indexes[witnessPrefix+nextWitness] = []*bolt.Record{indexRecord(witnessPrefix+nextWitness, witnessLabel, []string{"w_" + nextWitness}, nil)}
+		}, 0},
+		{"cancellation already exists", func(f *witnessFixture) {
+			f.indexes[witnessPrefix+canceled] = []*bolt.Record{indexRecord(witnessPrefix+canceled, witnessLabel, []string{"w_" + canceled}, nil)}
+		}, 0},
+		{"predecessor missing", func(f *witnessFixture) { delete(f.indexes, witnessPrefix+previousWitness) }, 0},
+		{"changed before lock", func(f *witnessFixture) { setEvidence(f.indexes["app"][0], "id", int64(42)) }, 0},
+		{"changed after lock", func(f *witnessFixture) {
+			f.afterExec = func(n int) {
+				if n == 2 {
+					setEvidence(f.indexes["app"][0], "id", int64(42))
+				}
+			}
+		}, 2},
+		{"success observed after lock", func(f *witnessFixture) {
+			f.afterExec = func(n int) {
+				if n == 2 {
+					f.indexes[witnessPrefix+nextWitness] = []*bolt.Record{indexRecord(witnessPrefix+nextWitness, witnessLabel, []string{"w_" + nextWitness}, nil)}
+				}
+			}
+		}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWitnessFixture()
+			f.indexes["app"] = []*bolt.Record{indexRecord("app", "Person", []string{"id"}, nil)}
+			before, err := inspectStatement(t.Context(), f, st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(f)
+			err = cancelWitness(t.Context(), f, previousWitness, nextWitness, canceled, st, schemaFingerprint(before))
+			if err == nil || len(f.executed) != tc.wantWrites || slices.Contains(f.executed, st.Cypher) {
+				t.Fatalf("unsafe cancellation: writes=%v error=%v", f.executed, err)
+			}
+		})
+	}
+	for step := 1; step <= 2; step++ {
+		f := newWitnessFixture()
+		f.indexes["app"] = []*bolt.Record{indexRecord("app", "Person", []string{"id"}, nil)}
+		before, err := inspectStatement(t.Context(), f, st)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.failExec, f.execErr = step, context.DeadlineExceeded
+		if err := cancelWitness(t.Context(), f, previousWitness, nextWitness, canceled, st, schemaFingerprint(before)); !errors.Is(err, context.DeadlineExceeded) || len(f.executed) != step {
+			t.Fatalf("failed fence retried or app DDL ran: writes=%v error=%v", f.executed, err)
+		}
+	}
+}
+
+func TestCancelWitnessRejectsInvalidTokensBeforeGraphIO(t *testing.T) {
+	st := witnessStatement(t, "CREATE RANGE INDEX app FOR (n:Person) ON (n.id)")
+	canceled := cancellationToken(previousWitness, nextWitness)
+	for _, tokens := range [][3]string{
+		{"invalid", nextWitness, canceled}, {previousWitness, canceled, canceled},
+		{previousWitness, nextWitness, previousWitness}, {previousWitness, nextWitness, strings.ToUpper(canceled)},
+		{nextWitness, nextWitness, canceled},
+	} {
+		f := newWitnessFixture()
+		err := cancelWitness(t.Context(), f, tokens[0], tokens[1], tokens[2], st, schemaFingerprint(schemaObject{}))
+		if err == nil || f.reads != 0 || len(f.executed) != 0 {
+			t.Fatalf("invalid cancellation tokens reached graph: error=%v", err)
+		}
+	}
+}

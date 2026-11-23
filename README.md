@@ -564,11 +564,19 @@ Two transactions trying to drop the same original index cannot both commit.
 Use `InspectClaim(ctx)` after an interrupted run. `Resume(ctx)` can
 complete the history entry once the successor index and expected application
 schema are visible. For a create, it waits for the application index to reach
-`ONLINE`. If only the original index is visible, recovery leaves the claim
-open. A transaction on the old connection could still commit. Run independent
-schema administration in a separate window and reserve the `GoMigrateControl` label and
-`gomigrate_` schema names for the runner. Transactions without a caller
-deadline have a one-minute timeout. The runner stores the history in one node
+`ONLINE`. If only the original index is visible, a transaction on the old
+connection could still commit. To abandon that attempt, the operator calls
+`CancelClaim(ctx, claim.Token)` with the token from `InspectClaim`. Cancellation
+must consume the same original index and verify that the application schema
+still matches the reviewed starting state. If the migration committed first,
+use `Resume`. If cancellation committed first, the original transaction cannot
+apply its change. A fresh plan is required to try the migration again. A
+journal containing a cancellation requires a runner that understands `cancel`
+events.
+
+Run independent schema administration in a separate window and reserve the
+`GoMigrateControl` label and `gomigrate_` schema names for the runner.
+Transactions without a caller deadline have a one-minute timeout. The runner stores the history in one node
 and rewrites its bounded snapshot on each transition. It reserves space for
 completion before dispatch. The limit is 16 MiB or 100,000 events, whichever
 comes first. The native fixture covers Neo4j Community

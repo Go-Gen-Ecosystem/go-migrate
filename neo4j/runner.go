@@ -339,7 +339,7 @@ func controlNamespace(ctx context.Context, tx graphTx, allowed []string) error {
 func markerNames(state controlState) []string {
 	names := []string{controlConstraint, genesisName(state.Identity), witnessPrefix + state.Witness}
 	if claim := state.pending(); claim != nil {
-		names = append(names, witnessPrefix+claim.Token)
+		names = append(names, witnessPrefix+claim.Token, witnessPrefix+cancellationToken(state.Identity, claim.Token))
 	}
 	return names
 }
@@ -364,7 +364,17 @@ func validateMarkers(ctx context.Context, tx graphTx, state controlState) error 
 		if err != nil {
 			return err
 		}
-		if previous == next {
+		canceled, err := inspectWitness(ctx, tx, cancellationToken(state.Identity, claim.Token))
+		if err != nil {
+			return err
+		}
+		count := 0
+		for _, exists := range []bool{previous, next, canceled} {
+			if exists {
+				count++
+			}
+		}
+		if count != 1 {
 			return ErrControlState
 		}
 	} else if !previous {
@@ -536,7 +546,9 @@ func (r *Runner) Execute(ctx context.Context, direction migrate.Direction, expec
 	if err != nil {
 		return Plan{}, unresolved(err)
 	}
-	if err := waitForOnline(ctx, func(attempt context.Context) error { return r.finalize(attempt, p.state.Identity, event) }); err != nil {
+	if err := waitForOnline(ctx, func(attempt context.Context) error {
+		return r.finishClaim(attempt, p.state.Identity, event, "complete")
+	}); err != nil {
 		return Plan{}, unresolved(err)
 	}
 	return p.plan, nil
@@ -552,11 +564,18 @@ type ClaimStatus struct {
 	SchemaExists                           bool
 	SchemaType, SchemaLabel, SchemaState   string
 	SchemaProperties                       []string
+	CancellationToken                      string
+	CancellationWitness, CancellationReady bool
 	populating                             bool
 }
 
-func claimEvidence(ctx context.Context, tx graphTx, event journalEvent) (*ClaimStatus, error) {
+func claimEvidence(ctx context.Context, tx graphTx, identity string, event journalEvent) (*ClaimStatus, error) {
 	next, err := inspectWitness(ctx, tx, event.Token)
+	if err != nil {
+		return nil, err
+	}
+	cancellation := cancellationToken(identity, event.Token)
+	canceled, err := inspectWitness(ctx, tx, cancellation)
 	if err != nil {
 		return nil, err
 	}
@@ -572,8 +591,8 @@ func claimEvidence(ctx context.Context, tx graphTx, event journalEvent) (*ClaimS
 	statement.Properties = slices.Clone(statement.Properties)
 	online := obj
 	online.State = "ONLINE"
-	populating := next && !previous && obj.State == "POPULATING" && (event.Statement.Kind == CreateRangeIndex || event.Statement.Kind == CreateUniqueConstraint) && validateSchemaAfter(event.Statement, online) == nil
-	return &ClaimStatus{Version: event.Version, Direction: event.Direction, Token: event.Token, Predecessor: event.Predecessor, Statement: statement, Witness: next, PredecessorExists: previous, Ready: next && !previous && validateSchemaAfter(event.Statement, obj) == nil, SchemaExists: obj.Exists, SchemaType: obj.Type, SchemaLabel: obj.Label, SchemaState: obj.State, SchemaProperties: slices.Clone(obj.Properties), populating: populating}, nil
+	populating := next && !previous && !canceled && obj.State == "POPULATING" && (event.Statement.Kind == CreateRangeIndex || event.Statement.Kind == CreateUniqueConstraint) && validateSchemaAfter(event.Statement, online) == nil
+	return &ClaimStatus{Version: event.Version, Direction: event.Direction, Token: event.Token, Predecessor: event.Predecessor, Statement: statement, Witness: next, PredecessorExists: previous, Ready: next && !previous && !canceled && validateSchemaAfter(event.Statement, obj) == nil, SchemaExists: obj.Exists, SchemaType: obj.Type, SchemaLabel: obj.Label, SchemaState: obj.State, SchemaProperties: slices.Clone(obj.Properties), CancellationToken: cancellation, CancellationWitness: canceled, CancellationReady: canceled && !previous && !next && schemaFingerprint(obj) == event.Before && validateSchemaBefore(event.Statement, obj) == nil, populating: populating}, nil
 }
 
 // InspectClaim observes evidence without changing control state or schema.
@@ -591,14 +610,14 @@ func (r *Runner) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
 			return err
 		}
 		if event := state.pending(); event != nil {
-			status, err = claimEvidence(ctx, tx, *event)
+			status, err = claimEvidence(ctx, tx, state.Identity, *event)
 		}
 		return err
 	})
 	return status, err
 }
 
-func (r *Runner) finalize(ctx context.Context, identity string, event journalEvent) error {
+func (r *Runner) finishClaim(ctx context.Context, identity string, event journalEvent, expected string) error {
 	return r.graph.write(ctx, func(tx graphTx, target string) error {
 		initial, err := readControl(ctx, tx, target, false)
 		if err != nil {
@@ -620,29 +639,41 @@ func (r *Runner) finalize(ctx context.Context, identity string, event journalEve
 		if err := validateMarkers(ctx, tx, state); err != nil {
 			return err
 		}
-		complete := event
-		complete.Kind = "complete"
-		for i := 1; i < len(state.Events); i += 2 {
-			if sameEvent(state.Events[i], complete) {
-				return nil
+		if recorded := state.termination(event.Token); recorded != nil {
+			terminated := event
+			terminated.Kind = recorded.Kind
+			if !sameEvent(*recorded, terminated) || expected != "" && terminated.Kind != expected {
+				return migrate.ErrPlanChanged
 			}
+			return nil
 		}
 		claim := state.pending()
 		if claim == nil || !sameEvent(*claim, event) {
 			return migrate.ErrPlanChanged
 		}
-		evidence, err := claimEvidence(ctx, tx, event)
+		evidence, err := claimEvidence(ctx, tx, identity, event)
 		if err != nil {
 			return err
 		}
-		if !evidence.Ready {
-			if evidence.populating {
+		termination := event
+		witness := event.Token
+		switch {
+		case evidence.CancellationReady:
+			termination.Kind = "cancel"
+			witness = evidence.CancellationToken
+		case evidence.Ready:
+			termination.Kind = "complete"
+		default:
+			if evidence.populating && expected != "cancel" {
 				return errIndexPopulating
 			}
 			return ErrControlState
 		}
-		state.Events = append(slices.Clone(state.Events), complete)
-		state.Witness = event.Token
+		if expected != "" && termination.Kind != expected {
+			return migrate.ErrPlanChanged
+		}
+		state.Events = append(slices.Clone(state.Events), termination)
+		state.Witness = witness
 		return saveControl(ctx, tx, state)
 	})
 }
@@ -669,7 +700,7 @@ func (r *Runner) Resume(ctx context.Context) error {
 	if claim == nil {
 		return nil
 	}
-	if err := waitForOnline(ctx, func(attempt context.Context) error { return r.finalize(attempt, state.Identity, *claim) }); err != nil {
+	if err := waitForOnline(ctx, func(attempt context.Context) error { return r.finishClaim(attempt, state.Identity, *claim, "") }); err != nil {
 		return unresolved(err)
 	}
 	return nil

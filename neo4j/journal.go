@@ -101,6 +101,15 @@ func (s controlState) pending() *journalEvent {
 	return &s.Events[len(s.Events)-1]
 }
 
+func (s controlState) termination(token string) *journalEvent {
+	for i := 1; i < len(s.Events); i += 2 {
+		if s.Events[i].Token == token {
+			return &s.Events[i]
+		}
+	}
+	return nil
+}
+
 func readControl(ctx context.Context, tx graphTx, target string, optional bool) (controlState, error) {
 	if !objectFingerprint.MatchString(target) {
 		return controlState{}, migrate.ErrApprovalTarget
@@ -148,7 +157,10 @@ func decodeControl(text string) (controlState, error) {
 	canonical, err := json.Marshal(state)
 	// Our writer emits one canonical closed representation. This also rejects
 	// duplicate/unknown JSON fields, alternative numeric types and trailing data.
-	if err != nil || string(canonical) != text || state.Format != 1 || !witnessToken.MatchString(state.Identity) || !witnessToken.MatchString(state.Witness) || state.Identity == state.Witness || !objectFingerprint.MatchString(state.Target) || len(state.Events) > maxJournalEvents {
+	if err != nil || string(canonical) != text || state.Format != 1 || !witnessToken.MatchString(state.Identity) || !markerToken.MatchString(state.Witness) || state.Identity == state.Witness || !objectFingerprint.MatchString(state.Target) || len(state.Events) > maxJournalEvents {
+		return controlState{}, ErrControlState
+	}
+	if len(state.Events) == 0 && !witnessToken.MatchString(state.Witness) {
 		return controlState{}, ErrControlState
 	}
 	used := map[string]bool{state.Identity: true}
@@ -163,7 +175,7 @@ func decodeControl(text string) (controlState, error) {
 				return controlState{}, ErrControlState
 			}
 			if i == 0 {
-				if used[event.Predecessor] {
+				if used[event.Predecessor] || !witnessToken.MatchString(event.Predecessor) {
 					return controlState{}, ErrControlState
 				}
 				used[event.Predecessor] = true
@@ -172,11 +184,21 @@ func decodeControl(text string) (controlState, error) {
 			current = event.Predecessor
 		} else {
 			claim := state.Events[i-1]
-			claim.Kind = "complete"
+			if event.Kind != "complete" && event.Kind != "cancel" {
+				return controlState{}, ErrControlState
+			}
+			claim.Kind = event.Kind
 			if !sameEvent(claim, event) {
 				return controlState{}, ErrControlState
 			}
 			current = event.Token
+			if event.Kind == "cancel" {
+				current = cancellationToken(state.Identity, event.Token)
+				if current == "" || used[current] {
+					return controlState{}, ErrControlState
+				}
+				used[current] = true
+			}
 		}
 	}
 	if len(state.Events) > 0 && state.Witness != current {
@@ -191,7 +213,7 @@ func decodeControl(text string) (controlState, error) {
 }
 
 func validEvent(event journalEvent, target string) error {
-	if (event.Kind != "claim" && event.Kind != "complete") || !witnessToken.MatchString(event.Token) || !witnessToken.MatchString(event.Predecessor) || (event.Direction != "up" && event.Direction != "down") || len(event.Version) > 128 || !numericVersion.MatchString(event.Version) || source.Canonical(event.Version) != event.Version || !objectFingerprint.MatchString(event.Checksum) || !objectFingerprint.MatchString(event.Before) || !objectFingerprint.MatchString(event.Target) || event.Target != target {
+	if (event.Kind != "claim" && event.Kind != "complete" && event.Kind != "cancel") || !witnessToken.MatchString(event.Token) || !markerToken.MatchString(event.Predecessor) || (event.Direction != "up" && event.Direction != "down") || len(event.Version) > 128 || !numericVersion.MatchString(event.Version) || source.Canonical(event.Version) != event.Version || !objectFingerprint.MatchString(event.Checksum) || !objectFingerprint.MatchString(event.Before) || !objectFingerprint.MatchString(event.Target) || event.Target != target {
 		return ErrControlState
 	}
 	if len(event.Statement.Cypher) > maxFileBytes {
@@ -222,18 +244,19 @@ func controlApplied(state controlState) ([]journalEvent, error) {
 	var applied []journalEvent
 	for i := 0; i < len(state.Events); i += 2 {
 		event := state.Events[i]
+		completed := i+1 < len(state.Events) && state.Events[i+1].Kind == "complete"
 		if event.Direction == "up" {
 			if len(applied) > 0 && source.Compare(applied[len(applied)-1].Version, event.Version) >= 0 {
 				return nil, ErrControlState
 			}
-			if i+1 < len(state.Events) {
+			if completed {
 				applied = append(applied, event)
 			}
 		} else {
 			if len(applied) == 0 || applied[len(applied)-1].Version != event.Version || applied[len(applied)-1].Checksum != event.Checksum {
 				return nil, ErrControlState
 			}
-			if i+1 < len(state.Events) {
+			if completed {
 				applied = applied[:len(applied)-1]
 			}
 		}
@@ -268,25 +291,48 @@ func saveControl(ctx context.Context, tx graphTx, state controlState) error {
 }
 
 func addClaim(state controlState, event journalEvent) (controlState, error) {
-	if state.pending() != nil || len(state.Events)+2 > maxJournalEvents {
+	if state.pending() != nil || len(state.Events)+2 > maxJournalEvents || event.Kind != "claim" || event.Predecessor != state.Witness || event.Token == state.Identity || event.Token == state.Witness {
 		return controlState{}, ErrControlState
 	}
 	if err := validEvent(event, state.Target); err != nil {
 		return controlState{}, err
 	}
-	state.Events = append(slices.Clone(state.Events), event)
+	cancellation := cancellationToken(state.Identity, event.Token)
+	for _, prior := range state.Events {
+		if prior.Token == event.Token || prior.Predecessor == event.Token || prior.Kind == "cancel" && cancellationToken(state.Identity, prior.Token) == cancellation {
+			return controlState{}, ErrControlState
+		}
+	}
+	n := len(state.Events)
+	events := make(controlEvents, n+2)
+	copy(events, state.Events)
+	events[n] = event
+	state.Events = events[: n+1 : n+1]
 	// Reserve the complete record before committing the claim: capacity alone
 	// must never prevent recovery of a dispatched schema transaction.
 	complete := event
 	complete.Kind = "complete"
 	reserved := state
-	reserved.Events = append(slices.Clone(state.Events), complete)
+	// Separate slice views share one private allocation. The returned pending
+	// view cannot grow into the reserved termination slot.
+	events[n+1] = complete
+	reserved.Events = events[: n+2 : n+2]
 	reserved.Witness = event.Token
 	payload, err := json.Marshal(reserved)
 	if err != nil || len(payload) > maxJournalBytes {
 		return controlState{}, ErrControlState
 	}
+	// Only Kind and Witness differ for cancellation. Both are validated ASCII
+	// without JSON escapes, so their byte-length delta is exact. Reserve either
+	// outcome without serializing/copying the entire retained history again.
+	if cancellation == "" || cancellationBytes(len(payload), event.Token, cancellation) > maxJournalBytes {
+		return controlState{}, ErrControlState
+	}
 	return state, nil
+}
+
+func cancellationBytes(completionBytes int, success, cancellation string) int {
+	return completionBytes + len(cancellation) - len(success) + len("cancel") - len("complete")
 }
 
 type claimError struct{ cause error }
