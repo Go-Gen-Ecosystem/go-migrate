@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/spannername"
 	"google.golang.org/api/googleapi"
 	api "google.golang.org/api/spanner/v1"
 )
@@ -40,7 +41,7 @@ type serviceBackend struct {
 }
 
 func newServiceBackend(service *api.Service, database string) (coordinatorBackend, error) {
-	if service == nil || service.Projects == nil || service.Projects.Instances == nil || service.Projects.Instances.Databases == nil || service.Projects.Instances.Databases.Operations == nil || service.Projects.Instances.Databases.Sessions == nil || !databaseName.MatchString(database) {
+	if service == nil || service.Projects == nil || service.Projects.Instances == nil || service.Projects.Instances.Databases == nil || service.Projects.Instances.Databases.Operations == nil || service.Projects.Instances.Databases.Sessions == nil || !spannername.ValidDatabase(database) {
 		return nil, migrate.ErrInvalidArgument
 	}
 	endpoint, emulator, err := backendEndpoint(service.BasePath)

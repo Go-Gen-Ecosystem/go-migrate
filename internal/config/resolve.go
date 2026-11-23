@@ -60,7 +60,7 @@ func databaseSettings(db Database, o Overrides, explicit bool, lookup lookupEnv)
 // nativeFixedTableCatalog identifies profiles whose fixed-table catalogs retain
 // unsupported execution selectors for validation and use native URI fields.
 func nativeFixedTableCatalog(driver string) bool {
-	return strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || strings.EqualFold(driver, CockroachDBDriver) || strings.EqualFold(driver, FirebirdDriver)
+	return strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || strings.EqualFold(driver, CockroachDBDriver) || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
 }
 
 func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use) error {
@@ -97,7 +97,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
-	for _, native := range []string{CockroachDBDriver, FirebirdDriver} {
+	for _, native := range []string{CockroachDBDriver, FirebirdDriver, SpannerDriver} {
 		if strings.EqualFold(strings.TrimSpace(name), native) {
 			name = native
 			break
@@ -155,6 +155,16 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
 		return err
 	}
+	if spannerSelected(db.Driver, db.DSN) {
+		if o.Cluster != "" {
+			return ErrSpannerConfig
+		}
+		db.spannerEndpoint, db.spannerEndpointSet = lookup(EnvSpannerEmulatorRESTEndpoint)
+		legacy, _ := lookup("SPANNER_EMULATOR_HOST")
+		db.spannerLegacyEmulator = legacy != ""
+		_, _, err := spannerConnection(*db)
+		return err
+	}
 	if strings.EqualFold(db.Driver, Neo4jDriver) || nativeFixedTableCatalog(db.Driver) {
 		db.selectNativeURIFields(dsn.source)
 	}
@@ -190,6 +200,9 @@ func (db *Database) selectNativeURIFields(priority source) {
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, SpannerDriver) && (flag != "" || db.Cluster != "") {
+		return ErrSpannerConfig
+	}
 	if strings.EqualFold(db.Driver, ScyllaDBDriver) && (flag != "" || db.Cluster != "") {
 		return errors.Join(ErrScyllaDBConfig, errors.New("the ScyllaDB CQL catalog does not accept a cluster selector"))
 	}

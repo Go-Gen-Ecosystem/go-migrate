@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/internal/dialect"
 )
 
@@ -76,6 +77,9 @@ func (p *printer) planData(data planJSON, dialectName string) {
 		if profile, ok := nativeProfileFor(dialectName); ok && profile.previewLanguage != "" {
 			p.printf("Native %s %s preview:\n", profile.name, profile.previewLanguage)
 		}
+		if data.OwnershipMode != "" {
+			p.printf("Ownership mode: %s\nWarning: %s\n", data.OwnershipMode, data.Warning)
+		}
 		p.printf("Would %s %d migration(s):\n", verb, len(data.Migrations))
 		for _, mj := range data.Migrations {
 			note := ""
@@ -108,7 +112,7 @@ func (p *printer) planSQL(dialectName, stmt string) {
 		p.printf("    %s\n    GO\n", stmt)
 		return
 	}
-	if dialectName == dialect.Oracle {
+	if dialectName == dialect.Oracle || dialectName == config.SpannerDriver {
 		p.printf("    %s\n", stmt)
 		return
 	}
@@ -145,13 +149,22 @@ func (p *printer) statusData(data statusJSON) {
 	p.emit(data, func() {
 		tab := tabwriter.NewWriter(p.w, 0, 0, 2, ' ', 0)
 		tw := &printer{w: tab}
-		tw.printf("VERSION\tDESCRIPTION\tSTATE\tINSTALLED ON\tTAG\tSOURCE\n")
+		showPolicy := len(data.Migrations) > 0 && data.Migrations[0].AutomaticRollback != nil
+		tw.printf("VERSION\tDESCRIPTION\tSTATE\tINSTALLED ON\tTAG\tSOURCE")
+		if showPolicy {
+			tw.printf("\tAUTOMATIC ROLLBACK")
+		}
+		tw.printf("\n")
 		for _, mj := range data.Migrations {
 			on := ""
 			if mj.InstalledOn != nil {
 				on = mj.InstalledOn.Format(time.RFC3339)
 			}
-			tw.printf("%s\t%s\t%s\t%s\t%s\t%s\n", mj.label(), mj.Description, mj.State, on, mj.Tag, mj.Source)
+			tw.printf("%s\t%s\t%s\t%s\t%s\t%s", mj.label(), mj.Description, mj.State, on, mj.Tag, mj.Source)
+			if showPolicy && mj.AutomaticRollback != nil {
+				tw.printf("\t%t", *mj.AutomaticRollback)
+			}
+			tw.printf("\n")
 		}
 		if tw.err == nil {
 			tw.err = tab.Flush()

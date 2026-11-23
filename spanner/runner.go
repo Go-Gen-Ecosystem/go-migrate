@@ -9,6 +9,7 @@ import (
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/spannername"
 	api "google.golang.org/api/spanner/v1"
 )
 
@@ -77,7 +78,7 @@ func NewRunner(service *api.Service, database string, catalog *Catalog) (*Runner
 	return newRunner(backend, database, catalog)
 }
 func newRunner(backend coordinatorBackend, database string, catalog *Catalog) (*Runner, error) {
-	if backend == nil || !databaseName.MatchString(database) || catalog != nil && catalog.mode.warning() == "" {
+	if backend == nil || !spannername.ValidDatabase(database) || catalog != nil && catalog.mode.warning() == "" {
 		return nil, migrate.ErrInvalidArgument
 	}
 	return &Runner{backend: backend, database: database, catalog: catalog}, nil

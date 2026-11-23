@@ -15,6 +15,7 @@ import (
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/spannername"
 	api "google.golang.org/api/spanner/v1"
 )
 
@@ -45,7 +46,6 @@ type DDLReport struct {
 var ErrOperationUnverified = errors.New("cannot verify the Spanner DDL operation")
 
 var (
-	databaseName   = regexp.MustCompile(`^projects/[a-z0-9][a-z0-9.:\-]*/instances/[a-z][a-z0-9-]*/databases/[a-z][a-z0-9_-]*$`)
 	namedOperation = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	// time.Parse also accepts a comma and truncates excess fractional digits.
 	protoTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
@@ -63,7 +63,7 @@ const ddlMetadataType = "type.googleapis.com/google.spanner.admin.database.v1.Up
 func InspectDDL(ctx context.Context, service *api.Service, database, operationID string, statements []string) (DDLReport, error) {
 	unknown := DDLReport{State: Unknown}
 	if ctx == nil || service == nil || service.Projects == nil || service.Projects.Instances == nil || service.Projects.Instances.Databases == nil || service.Projects.Instances.Databases.Operations == nil ||
-		!databaseName.MatchString(database) || !namedOperation.MatchString(operationID) || len(statements) == 0 {
+		!spannername.ValidDatabase(database) || !namedOperation.MatchString(operationID) || len(statements) == 0 {
 		return unknown, migrate.ErrInvalidArgument
 	}
 	for _, sql := range statements {

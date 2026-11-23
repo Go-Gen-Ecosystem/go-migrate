@@ -42,6 +42,9 @@ func newInitCmd(g *globals) *cobra.Command {
 		Short: "Write a starter config file and create the migrations directory",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if isSpanner(driver) {
+				return spannerCreateError()
+			}
 			if err := cqlCreateError(driver); err != nil {
 				return err
 			}

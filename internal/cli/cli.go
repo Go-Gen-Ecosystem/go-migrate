@@ -46,6 +46,8 @@ var errNoMigrationsDir = errors.New("migrations directory not found (run `gomigr
 
 // globals holds the persistent flags shared by every command.
 type globals struct {
+	preserveDDL     bool
+	preserveDDLSet  bool
 	configPath      string
 	source          *selectedSource
 	githubClient    *http.Client
@@ -102,13 +104,25 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.PersistentPreRunE = g.registerSourceFlags(root)
+	sourcePreRun := g.registerSourceFlags(root)
+	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
+		g.preserveDDLSet = root.PersistentFlags().Changed("preserve-ddl")
+		if g.preserveDDLSet {
+			switch cmd.Name() {
+			case "up", "lint", "validate", "status", "mcp":
+			default:
+				return fmt.Errorf("--preserve-ddl selects Spanner CREATE policy and is unsupported for %s: %w", cmd.Name(), migrate.ErrInvalidArgument)
+			}
+		}
+		return sourcePreRun(cmd, args)
+	}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | redshift (offline lint) | firebird")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | redshift (offline lint) | firebird | spanner")
+	pf.BoolVar(&g.preserveDDL, "preserve-ddl", false, "Spanner CREATE only: preserve original DDL without ownership marker; that installation can never automatically roll back")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
@@ -155,7 +169,11 @@ func (g *globals) loadConfig(use config.Use) (config.Config, error) {
 		// A local directory is irrelevant to a selected remote source, including its environment expansion.
 		overrides.Dir = "."
 	}
-	return config.Load(path, explicit, overrides, g.getenv, use)
+	cfg, err := config.Load(path, explicit, overrides, g.getenv, use)
+	if err == nil && (g.preserveDDLSet || g.preserveDDL) && !isSpanner(cfg.Database.Driver) {
+		return config.Config{}, fmt.Errorf("--preserve-ddl requires the native Spanner driver: %w", migrate.ErrInvalidArgument)
+	}
+	return cfg, err
 }
 
 func (g *globals) open(ctx context.Context, operation string) (*session, error) {
@@ -196,6 +214,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return g.openCockroachDB(ctx, cfg, operation)
 	case config.FirebirdDriver:
 		return g.openFirebird(ctx, cfg, operation)
+	case config.SpannerDriver:
+		return g.openSpanner(ctx, cfg, operation)
 	}
 	if nativeControlOperation(operation) {
 		return nil, fmt.Errorf("%s requires a supported native driver: %w", operation, migrate.ErrInvalidArgument)

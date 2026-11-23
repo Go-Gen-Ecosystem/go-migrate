@@ -59,6 +59,7 @@ type nativeProfile struct {
 }
 
 var nativeProfiles = map[string]nativeProfile{
+	config.SpannerDriver:     {name: "Spanner", sqlPreview: true, previewLanguage: "GoogleSQL"},
 	config.MongoDBDriver:     {name: "MongoDB"},
 	config.ClickHouseDriver:  {name: "ClickHouse", sqlPreview: true},
 	config.Neo4jDriver:       {name: "Neo4j", sqlPreview: true, previewLanguage: "Cypher"},
@@ -74,6 +75,9 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
+	if isSpanner(driver) {
+		return spannerCreateError()
+	}
 	if isFirebird(driver) {
 		return firebirdCreateError()
 	}

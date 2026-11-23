@@ -743,6 +743,29 @@ and dispatch, the claim stays pending for operator investigation.
 
 ## Google Cloud Spanner table catalogs and DDL operations
 
+The native profile handles one GoogleSQL table migration per approval. Set
+`GOMIGRATE_DSN` to `spanner://projects/PROJECT/instances/INSTANCE/databases/DATABASE`.
+The managed endpoint uses Google Application Default Credentials. For the
+local emulator, set `GOMIGRATE_SPANNER_EMULATOR_REST_ENDPOINT` to its numeric
+loopback HTTP **REST** endpoint. Conformance has been exercised against the
+official emulator. Managed-service conformance is pending.
+
+```sh
+gomigrate bootstrap
+gomigrate up --sql
+gomigrate up --expect-plan "$REVIEWED_UP_PLAN_ID"
+```
+
+To preserve the authored CREATE, use `gomigrate --preserve-ddl up --sql`
+and apply it with `gomigrate --preserve-ddl up --expect-plan "$REVIEWED_UP_PLAN_ID"`.
+Both previews show the ownership mode, its warning and the submitted SQL.
+`status` shows whether each version is eligible for automatic rollback.
+Use `down --sql` to review the rollback allowed by the recorded installation.
+For MCP, start the server with the same ownership selection and grant one
+attempt with `mcp --approve-apply "$REVIEWED_UP_PLAN_ID"`. Rollback uses a
+separate `--approve-rollback` grant. Operators can run `inspect-claim` and
+`resume` after an interrupted request.
+
 In Go, `spanner.ParseCatalog(fsys)` reads versioned GoogleSQL migrations.
 For example, `1_albums.up.sql` can contain
 
@@ -763,7 +786,7 @@ method renders that SQL. Compiling a catalog works offline.
 
 For execution, inspect the runner's plan. By default its `SQL` includes
 a named `CHECK` on the first primary-key column. For example, the expression
-`SingerId IS NULL OR SingerId IS NOT NULL` permits both values. The name
+`SingerId IS NULL OR SingerId IS NOT NULL` accepts every value, including NULL. The name
 identifies this installation. A marked rollback checks the recorded name,
 expression and table definition before submitting the approved `DROP`.
 Use an exclusive schema-change window for rollback. An administrator can copy

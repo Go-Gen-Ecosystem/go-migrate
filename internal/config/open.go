@@ -150,6 +150,9 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if spannerSelected(db.Driver, db.DSN) {
+		return "", "", ErrSpannerConfig
+	}
 	if strings.EqualFold(strings.TrimSpace(db.Driver), ScyllaDBDriver) || inferDriver(db.DSN) == ScyllaDBDriver {
 		return "", "", ErrScyllaDBConfig
 	}
@@ -227,6 +230,8 @@ func inferDriver(dsn string) string {
 		}
 	}
 	switch {
+	case strings.HasPrefix(lower, "spanner://"):
+		return SpannerDriver
 	case strings.HasPrefix(lower, "cockroachdb://"):
 		return CockroachDBDriver
 	case strings.HasPrefix(lower, "redshift://"):

@@ -46,7 +46,7 @@ func TestSpannerCatalogBindsVersionToGoogleSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := items[1]
-	if item.Checksum != fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) || !item.Reversible ||
+	if item.Checksum != fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) || !item.Reversible || !item.NoTx ||
 		item.Source != "nested/002.01_albums.up.sql | nested/002.01_albums.down.sql" {
 		t.Fatalf("metadata does not describe the reviewed SQL: %+v", item)
 	}

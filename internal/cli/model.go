@@ -17,6 +17,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
 	"github.com/go-gen-ecosystem/go-migrate/scylladb"
+	"github.com/go-gen-ecosystem/go-migrate/spanner"
 )
 
 // This file defines the machine-readable contract shared by `--output json`
@@ -65,6 +66,7 @@ var cliCodes = []struct {
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
 	{config.ErrFirebirdConfig, "invalid_argument"},
+	{config.ErrSpannerConfig, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
 	{errNoMigrationsDir, "no_migrations_dir"},
 	{ErrPending, "pending"},
@@ -106,6 +108,10 @@ func errorCodes(err error) []string {
 		{firebird.ErrControlState, "firebird_control_state"},
 		{firebird.ErrEvidence, "firebird_schema_unverified"},
 		{firebird.ErrCoordinatorBusy, "firebird_coordinator_busy"},
+		{spanner.ErrControlState, "spanner_control_state"},
+		{spanner.ErrTableEvidence, "spanner_schema_unverified"},
+		{spanner.ErrOperationUnverified, "spanner_operation_unverified"},
+		{spanner.ErrBackend, "spanner_service_unavailable"},
 	} {
 		if errors.Is(err, cause.err) {
 			if len(base) == 1 && base[0] == "error" {
@@ -134,6 +140,7 @@ func errorCodes(err error) []string {
 		{cockroachdb.ErrDatabase, "cockroachdb_database_unavailable"},
 		{firebird.ErrDatabase, "firebird_database_unavailable"},
 		{config.ErrFirebirdConnect, "firebird_database_unavailable"},
+		{config.ErrSpannerConnect, "spanner_service_unavailable"},
 	} {
 		if errors.Is(err, native.err) {
 			return []string{native.code}
@@ -254,6 +261,9 @@ type migrationJSON struct {
 	// Each command is canonical Extended JSON text. Keeping it as a string
 	// preserves BSON field order across clients that use unordered JSON maps.
 	Commands []string `json:"commands,omitempty"`
+	// AutomaticRollback records eligibility from the Spanner installation
+	// policy and Down file. The runner checks physical evidence at rollback.
+	AutomaticRollback *bool `json:"automatic_rollback,omitempty"`
 }
 
 func describe(m migrate.Migration) migrationJSON {
@@ -272,6 +282,9 @@ type planJSON struct {
 	// or plan_id (MCP) and the run fails with plan_changed if anything differs.
 	PlanID     string          `json:"plan_id"`
 	Migrations []migrationJSON `json:"migrations"`
+	// OwnershipMode and Warning describe the rollback policy of a Spanner step.
+	OwnershipMode string `json:"ownership_mode,omitempty"`
+	Warning       string `json:"warning,omitempty"`
 	// Callbacks run around the migrations, even when none is pending.
 	Callbacks []callbackJSON `json:"callbacks,omitempty"`
 }

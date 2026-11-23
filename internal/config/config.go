@@ -46,18 +46,21 @@ type Config struct {
 // Database describes the connection. Either DSN, or Name plus the optional
 // host/port/credential fields, must be set.
 type Database struct {
-	Driver         string            `yaml:"driver"`
-	DSN            string            `yaml:"dsn"`
-	Host           string            `yaml:"host"`
-	Port           int               `yaml:"port"`
-	Name           string            `yaml:"name"`
-	Cluster        string            `yaml:"cluster"` // self-managed ClickHouse ON CLUSTER target
-	User           string            `yaml:"user"`
-	Password       string            `yaml:"password"`
-	SSLMode        string            `yaml:"sslmode"`
-	Params         map[string]string `yaml:"params"`
-	MaxOpenConns   int               `yaml:"max_open_conns"`
-	ConnectTimeout time.Duration     `yaml:"connect_timeout"`
+	Driver                string            `yaml:"driver"`
+	DSN                   string            `yaml:"dsn"`
+	Host                  string            `yaml:"host"`
+	Port                  int               `yaml:"port"`
+	Name                  string            `yaml:"name"`
+	Cluster               string            `yaml:"cluster"` // self-managed ClickHouse ON CLUSTER target
+	User                  string            `yaml:"user"`
+	Password              string            `yaml:"password"`
+	SSLMode               string            `yaml:"sslmode"`
+	Params                map[string]string `yaml:"params"`
+	MaxOpenConns          int               `yaml:"max_open_conns"`
+	ConnectTimeout        time.Duration     `yaml:"connect_timeout"`
+	spannerEndpoint       string
+	spannerEndpointSet    bool
+	spannerLegacyEmulator bool
 }
 
 // Migrations configures the migration run.

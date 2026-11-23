@@ -17,6 +17,7 @@ import (
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/fieldhash"
 	"github.com/go-gen-ecosystem/go-migrate/internal/source"
+	"github.com/go-gen-ecosystem/go-migrate/internal/spannername"
 )
 
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -49,7 +50,7 @@ type claimRecord struct {
 }
 
 func targetIdentity(s serviceSnapshot, database string) (string, error) {
-	if s.Database != database || !databaseName.MatchString(database) || !boundedText(s.Endpoint, 4096) || strings.TrimSpace(s.Endpoint) != s.Endpoint {
+	if s.Database != database || !spannername.ValidDatabase(database) || !boundedText(s.Endpoint, 4096) || strings.TrimSpace(s.Endpoint) != s.Endpoint {
 		return "", migrate.ErrApprovalTarget
 	}
 	if s.Incarnation != "" && !protoTimestamp.MatchString(s.Incarnation) {

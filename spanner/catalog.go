@@ -56,6 +56,7 @@ func ParseCatalogWithMode(fsys fs.FS, mode OwnershipMode) (*Catalog, error) {
 		func(s Statement) (string, bool) { return s.Table, s.isCreate },
 		Statement.canonicalSQL,
 		func(metadata migrate.Migration, up, down Statement) catalogEntry {
+			metadata.NoTx = true // Spanner submits schema changes outside data transactions.
 			return catalogEntry{metadata: metadata, up: up, down: down}
 		},
 	)

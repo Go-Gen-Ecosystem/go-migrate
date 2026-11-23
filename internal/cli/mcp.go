@@ -43,6 +43,7 @@ ClickHouse uses the restricted local catalog and advances one distributed DDL st
 Neo4j schema files are authored manually; execution advances one schema statement per approved plan.
 Cassandra and ScyllaDB CQL files are authored manually; execution advances one qualified table change per approved plan. Scaffolding and claim cancellation are unsupported.
 CockroachDB uses manually authored paired .up.sql/.down.sql table files and advances one statement per approved plan; lint is structural only. Its token-bound claim recovery is operator-only.
+Spanner executes one reviewed GoogleSQL table statement. The operator startup --preserve-ddl selects CREATE policy; agents cannot change ownership mode. Preserved installations never automatically roll back. Bootstrap and claim recovery remain operator-only CLI operations.
 Firebird executes one reviewed paired table statement atomically; broad offline SQL lint remains available. Author native pairs manually. Operators can inspect commit receipts with the CLI receipt command.
 Only the operator can bootstrap native control state or inspect, resume or cancel claims through the CLI; no agent tool does so.
 Only the operator who starts
@@ -64,6 +65,11 @@ func newMCPCmd(g *globals, version string) *cobra.Command {
 			"rollback require a matching one-use grant from the server operator.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if g.preserveDDLSet || g.preserveDDL {
+				if _, err := g.loadConfig(config.ForLint); err != nil {
+					return err
+				}
+			}
 			var grant *mcpGrant
 			switch {
 			case cmd.Flags().Changed("approve-apply"):
