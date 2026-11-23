@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"strings"
 )
 
@@ -43,4 +44,22 @@ func gitBlobMatches(data []byte, identity string) bool {
 	_, _ = fmt.Fprintf(h, "blob %d\x00", len(data))
 	_, _ = h.Write(data)
 	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), identity)
+}
+
+// Append a fixed API route to a validated installation root. Constructing API
+// endpoints locally keeps tokens on the configured origin and prefix.
+func gitInstanceAPIURL(instance, apiPath, field string) (string, error) {
+	u, err := url.Parse(instance)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
+		u.RawQuery != "" || u.ForceQuery || strings.Contains(instance, "#") || u.RawPath != "" || strings.ContainsAny(u.Path, "\\%?#:\x00\r\n") {
+		return "", fmt.Errorf("%s must be an HTTPS instance URL without credentials, escapes, query, or fragment", field)
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	if u.Path != "" && (!safeRepositoryPath(strings.TrimPrefix(u.Path, "/")) || hiddenRepositoryPath(strings.TrimPrefix(u.Path, "/"))) {
+		return "", fmt.Errorf("%s has an unsafe installation prefix", field)
+	}
+	if strings.HasSuffix(u.Path, apiPath) {
+		return "", fmt.Errorf("%s must identify the instance, without %s", field, apiPath)
+	}
+	return u.String() + apiPath, nil
 }

@@ -457,3 +457,119 @@ func TestGitHubSourceLastSourceWinsAndRootWorks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGitHubEnterpriseSourceUsesConfiguredHTTPSOriginAndPrefix(t *testing.T) {
+	for _, tc := range []struct{ instance, host, apiPath string }{
+		{"https://ghes.example.test", "ghes.example.test", "/api/v3"},
+		{"https://ghes.example.test:8443/install/", "ghes.example.test:8443", "/install/api/v3"},
+	} {
+		t.Run(tc.instance, func(t *testing.T) {
+			const body = "CREATE TABLE enterprise_items (id INTEGER);"
+			const token = "explicit-enterprise-token"
+			entry := githubTestBlob("migrations/1_enterprise.sql", body)
+			tree, err := json.Marshal(map[string]any{"sha": githubTestTree, "truncated": false, "tree": []githubTreeEntry{githubTestDir("migrations"), entry}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var requests atomic.Int32
+			src := GitHubSource{Owner: "owner", Repository: "repo", Commit: githubTestCommit, Dir: "migrations", Token: token, EnterpriseURL: tc.instance,
+				Client: &http.Client{Transport: githubRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					requests.Add(1)
+					if r.URL.Scheme != "https" || r.URL.Host != tc.host || r.URL.User != nil || r.Method != http.MethodGet {
+						t.Error("request left the configured HTTPS instance")
+					}
+					if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Accept-Encoding") != "identity" || r.Header.Get("X-GitHub-Api-Version") != "2022-11-28" {
+						t.Error("enterprise request lost authentication or stored-byte API headers")
+					}
+					base := tc.apiPath + "/repos/owner/repo/git/"
+					switch r.URL.Path {
+					case base + "commits/" + githubTestCommit:
+						if r.URL.RawQuery != "" || r.Header.Get("Accept") != "application/vnd.github+json" {
+							t.Error("unexpected enterprise commit request")
+						}
+						// API-returned URLs must never change the selected origin.
+						return githubTestResponse(r, `{"sha":"`+githubTestCommit+`","tree":{"sha":"`+githubTestTree+`","url":"https://elsewhere.invalid/tree"}}`), nil
+					case base + "trees/" + githubTestTree:
+						if r.URL.RawQuery != "recursive=1" || r.Header.Get("Accept") != "application/vnd.github+json" {
+							t.Error("unexpected enterprise tree request")
+						}
+						return githubTestResponse(r, string(tree)), nil
+					case base + "blobs/" + entry.SHA:
+						if r.URL.RawQuery != "" || r.Header.Get("Accept") != "application/vnd.github.raw+json" {
+							t.Error("unexpected enterprise raw blob request")
+						}
+						return githubTestResponse(r, body), nil
+					default:
+						t.Error("enterprise API installation prefix or immutable object path changed")
+						return nil, errors.New("unexpected endpoint")
+					}
+				})}}
+			db := openDB(t)
+			m, err := New(db, "sqlite", WithGitHubSource(context.Background(), src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Migrations(); len(got) != 1 || got[0].Version != "1" {
+				t.Fatalf("enterprise catalog = %v", got)
+			}
+			if _, err := m.Up(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("INSERT INTO enterprise_items VALUES (1)"); err != nil {
+				t.Fatalf("enterprise migration did not execute: %v", err)
+			}
+			if requests.Load() != 3 {
+				t.Fatalf("requests=%d, want immutable commit/tree/blob fetches only", requests.Load())
+			}
+			if _, err := Lint("sqlite", WithGitHubSource(context.Background(), src)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestGitHubEnterpriseSourceRejectsUnsafeInstanceBeforeNetwork(t *testing.T) {
+	for _, instance := range []string{
+		"http://ghes.example.test", "ghes.example.test", "https:///missing-host",
+		"https://user:secret@ghes.example.test", "https://ghes.example.test?token=secret", "https://ghes.example.test?",
+		"https://ghes.example.test#secret", "https://ghes.example.test/#", "https://ghes.example.test/install%2fnested",
+		"https://ghes.example.test/install%5cnested", "https://ghes.example.test/install/../other", "https://ghes.example.test/.hidden",
+		"https://ghes.example.test//install", "https://ghes.example.test/install/api/v3", "https://ghes.example.test/api/v3/",
+	} {
+		t.Run(instance, func(t *testing.T) {
+			src := GitHubSource{Owner: "owner", Repository: "repo", Commit: githubTestCommit, EnterpriseURL: instance,
+				Client: &http.Client{Transport: githubRoundTripFunc(func(*http.Request) (*http.Response, error) {
+					t.Error("unsafe enterprise configuration performed a request")
+					return nil, errors.New("unexpected request")
+				})}}
+			if _, err := Lint("sqlite", WithGitHubSource(context.Background(), src)); err == nil || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("unsafe instance accepted or input leaked: %v", err)
+			}
+		})
+	}
+}
+
+func TestGitHubEnterpriseSourceRefusesCrossOriginRedirect(t *testing.T) {
+	const token = "enterprise-token-should-never-appear"
+	var requests, redirectCalls int
+	client := &http.Client{Transport: githubRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		requests++
+		if r.URL.Scheme != "https" || r.URL.Host != "ghes.example.test" || r.URL.Path != "/install/api/v3/repos/owner/repo/git/commits/"+githubTestCommit || r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("enterprise token was sent outside its selected origin and installation prefix")
+		}
+		resp := githubTestResponse(r, token)
+		resp.StatusCode = http.StatusFound
+		resp.Header.Set("Location", "https://elsewhere.invalid/?token="+token)
+		return resp, nil
+	})}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { redirectCalls++; return nil }
+	src := GitHubSource{Owner: "owner", Repository: "repo", Commit: githubTestCommit, EnterpriseURL: "https://ghes.example.test/install", Token: token, Client: client}
+	_, err := Lint("sqlite", WithGitHubSource(context.Background(), src))
+	if err == nil || !strings.Contains(err.Error(), "302") || strings.Contains(err.Error(), token) || requests != 1 || redirectCalls != 0 {
+		t.Fatalf("enterprise redirect refusal failed: %v, requests=%d policy=%d", err, requests, redirectCalls)
+	}
+	_ = client.CheckRedirect(nil, nil)
+	if redirectCalls != 1 {
+		t.Fatal("caller's redirect policy was modified")
+	}
+}

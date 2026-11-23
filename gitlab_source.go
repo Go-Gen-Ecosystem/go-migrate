@@ -89,19 +89,11 @@ func (s GitLabSource) validate() (string, error) {
 	if base == "" {
 		base = "https://gitlab.com"
 	}
-	u, err := url.Parse(base)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
-		u.RawQuery != "" || u.ForceQuery || strings.Contains(base, "#") || u.RawPath != "" || strings.ContainsAny(u.Path, "\\%?#:\x00\r\n") {
-		return "", errors.New("gitlab source: BaseURL must be an HTTPS instance URL without credentials, escapes, query, or fragment")
+	api, err := gitInstanceAPIURL(base, "/api/v4", "gitlab source: BaseURL")
+	if err != nil {
+		return "", err
 	}
-	u.Path = strings.TrimSuffix(u.Path, "/")
-	if u.Path != "" && (!safeRepositoryPath(strings.TrimPrefix(u.Path, "/")) || hiddenRepositoryPath(strings.TrimPrefix(u.Path, "/"))) {
-		return "", errors.New("gitlab source: BaseURL has an unsafe installation prefix")
-	}
-	if strings.HasSuffix(u.Path, "/api/v4") {
-		return "", errors.New("gitlab source: BaseURL must identify the instance, without /api/v4")
-	}
-	return u.String() + "/api/v4/projects/" + url.PathEscape(s.Project) + "/repository/", nil
+	return api + "/projects/" + url.PathEscape(s.Project) + "/repository/", nil
 }
 
 func (s GitLabSource) walk(ctx context.Context, visit func(string, []byte, error) error) error {

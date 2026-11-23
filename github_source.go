@@ -16,7 +16,8 @@ import (
 	"strings"
 )
 
-// GitHubSource discovers SQL in a GitHub.com repository at an immutable commit.
+// GitHubSource discovers SQL in GitHub.com or GitHub Enterprise Server at an
+// immutable commit.
 // Commit must be a full 40-digit hexadecimal Git commit SHA, never a branch or
 // tag. Dir is a slash-separated repository subdirectory; empty selects the root.
 // Hidden paths and non-SQL files are skipped, as with WithFS. Symlinks and
@@ -24,7 +25,7 @@ import (
 //
 // Token is an optional explicit bearer token for private repositories. No token
 // is read from the environment. Client is copied, never modified; redirects are
-// disabled and requests go only to https://api.github.com. A custom transport
+// disabled and requests stay on the selected API origin. A custom transport
 // must honor request cancellation. Nil uses a 30-second request timeout.
 //
 // Discovery is limited to 100,000 tree entries, 32 MiB of tree JSON, 10,000 SQL
@@ -35,7 +36,12 @@ import (
 // SHA-256 manifest. The compiled catalog needs no network access to execute.
 type GitHubSource struct {
 	Owner, Repository, Commit, Dir, Token string
-	Client                                *http.Client
+	// EnterpriseURL selects an HTTPS Enterprise Server instance root, optionally
+	// including an installation prefix. The fixed /api/v3 route is appended.
+	// Do not include /api/v3, credentials, query strings or fragments. Empty uses
+	// the GitHub.com API at https://api.github.com.
+	EnterpriseURL string
+	Client        *http.Client
 }
 
 // WithGitHubSource loads a pinned GitHub SQL catalog during New or Lint.
@@ -116,14 +122,15 @@ func (s GitHubSource) walk(ctx context.Context, visit func(string, []byte, error
 	if ctx == nil {
 		return errors.New("github source: nil context")
 	}
-	if err := s.validate(); err != nil {
+	api, err := s.validate()
+	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	client := sourceHTTPClient(s.Client)
-	base := "https://api.github.com/repos/" + s.Owner + "/" + s.Repository + "/git/"
+	base := api + "/repos/" + s.Owner + "/" + s.Repository + "/git/"
 	var commit struct {
 		SHA  string `json:"sha"`
 		Tree struct {
@@ -150,7 +157,7 @@ func (s GitHubSource) walk(ctx context.Context, visit func(string, []byte, error
 	return s.walkBlobs(ctx, client, base, entries, visit)
 }
 
-func (s GitHubSource) validate() error {
+func (s GitHubSource) validate() (string, error) {
 	validName := func(name string, owner bool) bool {
 		if name == "" || len(name) > 100 || name == "." || name == ".." {
 			return false
@@ -164,20 +171,23 @@ func (s GitHubSource) validate() error {
 		return true
 	}
 	if !validName(s.Owner, true) || !validName(s.Repository, false) {
-		return errors.New("github source: invalid GitHub owner or repository name")
+		return "", errors.New("github source: invalid GitHub owner or repository name")
 	}
 	if !validGitObjectID(s.Commit) {
-		return errors.New("github source: Commit must be a full 40-digit hexadecimal commit SHA")
+		return "", errors.New("github source: Commit must be a full 40-digit hexadecimal commit SHA")
 	}
 	if s.Dir != "" && (!safeRepositoryPath(s.Dir) || hiddenRepositoryPath(s.Dir)) {
-		return errors.New("github source: Dir must be a safe relative directory without hidden components")
+		return "", errors.New("github source: Dir must be a safe relative directory without hidden components")
 	}
 	for _, c := range s.Token {
 		if c < '!' || c > '~' {
-			return errors.New("github source: Token must contain only visible ASCII characters")
+			return "", errors.New("github source: Token must contain only visible ASCII characters")
 		}
 	}
-	return nil
+	if s.EnterpriseURL == "" {
+		return "https://api.github.com", nil
+	}
+	return gitInstanceAPIURL(s.EnterpriseURL, "/api/v3", "github source: EnterpriseURL")
 }
 
 func (s GitHubSource) selectEntries(tree []githubTreeEntry) ([]githubTreeEntry, error) {

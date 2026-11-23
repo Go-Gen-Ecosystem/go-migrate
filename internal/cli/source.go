@@ -39,33 +39,26 @@ func (g *globals) selectGitLabSource(src migrate.GitLabSource) {
 	}
 }
 
+func selectParsedSource[T any](parse func(string) (*T, error), selectSource func(T)) func(string) error {
+	return func(spec string) error {
+		src, err := parse(spec)
+		if err == nil {
+			selectSource(*src)
+		}
+		return err
+	}
+}
+
 func (g *globals) registerSourceFlags(root *cobra.Command) func(*cobra.Command, []string) error {
 	type sourceFlag struct {
 		name, usage, spec string
 		selectSource      func(string) error
 	}
 	flags := []*sourceFlag{
-		{name: "github-source", usage: "immutable GitHub SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; token from GOMIGRATE_GITHUB_TOKEN", selectSource: func(spec string) error {
-			src, err := g.parseGitHubSource(spec)
-			if err == nil {
-				g.selectGitHubSource(*src)
-			}
-			return err
-		}},
-		{name: "s3-source", usage: "immutable S3 SQL source s3://BUCKET/path/to/manifest.json#<64-hex-sha256>; credentials from the AWS credential chain", selectSource: func(spec string) error {
-			src, err := g.parseS3Source(spec)
-			if err == nil {
-				g.selectS3Source(*src)
-			}
-			return err
-		}},
-		{name: "gitlab-source", usage: "immutable GitLab SQL source group[/subgroup]/project@<full-40-hex-commit>[:directory]; instance and token from GOMIGRATE_GITLAB_URL and GOMIGRATE_GITLAB_TOKEN", selectSource: func(spec string) error {
-			src, err := g.parseGitLabSource(spec)
-			if err == nil {
-				g.selectGitLabSource(*src)
-			}
-			return err
-		}},
+		{name: "github-source", usage: "immutable GitHub SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; token from GOMIGRATE_GITHUB_TOKEN", selectSource: selectParsedSource(g.parseGitHubSource, g.selectGitHubSource)},
+		{name: "github-enterprise-source", usage: "immutable GitHub Enterprise Server SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; requires GOMIGRATE_GHES_URL; token from GOMIGRATE_GHES_TOKEN", selectSource: selectParsedSource(g.parseGitHubEnterpriseSource, g.selectGitHubSource)},
+		{name: "s3-source", usage: "immutable S3 SQL source s3://BUCKET/path/to/manifest.json#<64-hex-sha256>; credentials from the AWS credential chain", selectSource: selectParsedSource(g.parseS3Source, g.selectS3Source)},
+		{name: "gitlab-source", usage: "immutable GitLab SQL source group[/subgroup]/project@<full-40-hex-commit>[:directory]; instance and token from GOMIGRATE_GITLAB_URL and GOMIGRATE_GITLAB_TOKEN", selectSource: selectParsedSource(g.parseGitLabSource, g.selectGitLabSource)},
 	}
 	names := make([]string, 1, 1+len(flags))
 	names[0] = "--dir"

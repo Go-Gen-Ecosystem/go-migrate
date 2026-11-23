@@ -182,6 +182,18 @@ stops, even when the selected directory is small. For a private repository,
 use a fine-grained token with **Contents: read** on that repository. Set
 `GOMIGRATE_GITHUB_TOKEN` for the CLI or `GitHubSource.Token` for the library.
 
+For GitHub Enterprise Server, set `GOMIGRATE_GHES_URL` to the HTTPS URL of
+your instance and use `--github-enterprise-source`. The CLI appends `/api/v3`
+and reads the instance token from `GOMIGRATE_GHES_TOKEN`. For example:
+
+```sh
+gomigrate lint --driver postgres --github-enterprise-source "payments/schema@${RELEASE_COMMIT}:migrations"
+```
+
+In Go, set `GitHubSource.EnterpriseURL` and supply the matching token in
+`GitHubSource.Token`. For a private certificate authority, configure the
+system trust store or provide a trusted `GitHubSource.Client`.
+
 ### Load a release from Amazon S3
 
 Store a JSON manifest alongside the SQL objects in a private bucket. Each
@@ -505,7 +517,7 @@ Global flags:
 | Purpose | Flags |
 |---|---|
 | Connection | `--config`, `--dsn`, `--driver` |
-| Migrations | `--dir`, `--github-source`, `--s3-source`, `--gitlab-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
+| Migrations | `--dir`, `--github-source`, `--github-enterprise-source`, `--s3-source`, `--gitlab-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
 | Output | `-o text\|json` |
 | Logging | `--log-level`, `--log-format` |
 
