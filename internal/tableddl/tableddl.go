@@ -261,6 +261,13 @@ func (s Definition[C]) Valid(profile Profile) bool {
 
 // Render reconstructs already validated SQL with a trusted quoted prefix.
 func (s Definition[C]) Render(prefix string) string {
+	return s.RenderWithTypes(prefix, nil)
+}
+
+// RenderWithTypes reconstructs validated SQL with a trusted quoted prefix and
+// an optional dialect-specific renderer for each already validated type name.
+// A nil renderer preserves the canonical column type spelling.
+func (s Definition[C]) RenderWithTypes(prefix string, renderType func(string) string) string {
 	name := prefix + `"` + s.Table + `"`
 	if !s.Create {
 		return "DROP TABLE " + name
@@ -277,7 +284,11 @@ func (s Definition[C]) Render(prefix string) string {
 		b.WriteByte('"')
 		b.WriteString(column.Name)
 		b.WriteString(`" `)
-		b.WriteString(column.Type)
+		if renderType == nil {
+			b.WriteString(column.Type)
+		} else {
+			b.WriteString(renderType(column.Type))
+		}
 		if column.NotNull {
 			b.WriteString(" NOT NULL")
 		}

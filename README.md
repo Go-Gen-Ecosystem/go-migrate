@@ -824,6 +824,25 @@ Dropping and recreating a database can also make its operation names available
 for reuse. A deployment must keep track of which database incarnation it used.
 [Spanner database DDL operations](https://docs.cloud.google.com/spanner/docs/reference/rest/v1/projects.instances.databases/updateDdl)
 
+## YugabyteDB YSQL table catalogs
+
+In Go, `yugabytedb.ParseCatalog(fsys)` reads versioned pairs such as
+`1_accounts.up.sql` and `1_accounts.down.sql`. The profile accepts a
+local `CREATE TABLE` with scalar columns and one primary-key column, and
+an optional matching `DROP TABLE`. A statement selected by version and
+direction renders against an explicit application schema using
+`statement.SQL(schema)`. Unquoted names fold to lowercase. Quoted names
+retain their case. Catalog type names denote built-in YSQL types. Rendered
+SQL qualifies them with `pg_catalog` so another schema on the session's
+search path cannot change a column's type. `INT`, `INT4` and `INTEGER`
+produce the same checksum. Changing the column to `BIGINT` changes it.
+
+The catalog leaves key distribution at the YSQL default. Explicit sharding,
+split points and placement clauses are outside this grammar. Compiling a
+catalog does not establish that its DDL can commit atomically with history.
+YugabyteDB documents transaction-block DDL as an early-access option that
+is disabled by default. [YSQL transactional DDL](https://docs.yugabyte.com/stable/architecture/transactions/transactional-ddl/)
+
 ## CockroachDB table catalogs
 
 The Go package `cockroachdb` reads pairs such as `1_accounts.up.sql` and
