@@ -32,11 +32,12 @@ func newLintCmd(g *globals) *cobra.Command {
 	var failOn string
 	cmd := &cobra.Command{
 		Use:   "lint",
-		Short: "Analyze SQL risks or validate native MongoDB and ClickHouse catalogs offline",
+		Short: "Analyze SQL risks or validate MongoDB, ClickHouse and Neo4j catalogs offline",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
 			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +
+			"For neo4j it validates local native schema Cypher files only; database sessions are unavailable.\n" +
 			"Use -o github in GitHub Actions for inline PR annotations, or -o json for agents.\n" +
 			"Suppress a rule in a file with: -- +migrate Lint ignore=<rule>[,<rule>]\n" +
 			"Rules: " + strings.Join(migrate.LintRules(), ", "),
@@ -73,6 +74,8 @@ func newLintCmd(g *globals) *cobra.Command {
 					p.emit(newFindings(findings), func() {
 						p.printf("ClickHouse Cloud table DDL catalog is structurally valid (offline validation only).\n")
 					})
+				case isNeo4j(cfg.Database.Driver):
+					p.emit(newFindings(findings), func() { p.printf("Neo4j schema catalog is valid (offline structural validation only).\n") })
 				default:
 					p.findings(findings)
 				}
@@ -111,6 +114,9 @@ func ghProperty(s string) string {
 }
 
 func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migrate.Finding, error) {
+	if isNeo4j(cfg.Database.Driver) {
+		return nil, g.validateNeo4jCatalog(ctx, cfg)
+	}
 	if isMongoDB(cfg.Database.Driver) {
 		_, err := g.mongoCatalog(ctx, cfg.Migrations)
 		return nil, err

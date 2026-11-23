@@ -201,8 +201,17 @@ const ClickHouseDriver = "clickhouse"
 // ClickHouseCloudDriver selects offline validation for Shared Catalog DDL.
 const ClickHouseCloudDriver = "clickhouse-cloud"
 
+// Neo4jDriver selects a native Cypher migration catalog.
+const Neo4jDriver = "neo4j"
+
 func inferDriver(dsn string) string {
 	lower := strings.ToLower(dsn)
+	if scheme, _, ok := strings.Cut(lower, "://"); ok {
+		switch scheme {
+		case "neo4j", "neo4j+s", "neo4j+ssc", "bolt", "bolt+s", "bolt+ssc":
+			return Neo4jDriver
+		}
+	}
 	switch {
 	case strings.HasPrefix(lower, "clickhouse://"):
 		return ClickHouseDriver

@@ -82,7 +82,7 @@ func (g *globals) openClickHouse(ctx context.Context, cfg config.Config, operati
 }
 
 func (g *globals) clickHouseSourceOptions(m config.Migrations) error {
-	if g.remoteSource() || m.Table != "" || m.LockTimeout != 0 || m.AllowMissing || m.AllowOutOfOrder || m.BaselineOnMigrate != "" || len(m.Contexts) != 0 || len(m.Labels) != 0 || len(m.Placeholders) != 0 {
+	if g.hasSQLSourceOptions(m) {
 		return fmt.Errorf("ClickHouse catalogs require local versioned DDL without SQL source options, table overrides, lock settings, filters or baseline options: %w", migrate.ErrInvalidArgument)
 	}
 	return nil

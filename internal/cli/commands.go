@@ -103,8 +103,8 @@ func newCreateCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if isMongoDB(cfg.Database.Driver) {
-				return mongoCreateError()
+			if err := nativeCreateError(cfg.Database.Driver); err != nil {
+				return err
 			}
 			draft := migrationDraft{name: args[0], seq: seq, pair: pair}
 			version, written, err := createMigration(cmd.Context(), cfg.Migrations.Dir, draft, nil)

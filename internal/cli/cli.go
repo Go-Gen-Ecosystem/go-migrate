@@ -185,6 +185,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return g.openClickHouse(ctx, cfg, operation)
 	case config.ClickHouseCloudDriver:
 		return nil, clickHouseCloudUnavailable()
+	case config.Neo4jDriver:
+		return nil, neo4jUnavailable()
 	}
 	if operation == "bootstrap" || operation == "resume" || operation == "inspect-claim" {
 		return nil, fmt.Errorf("%s requires a supported native driver: %w", operation, migrate.ErrInvalidArgument)

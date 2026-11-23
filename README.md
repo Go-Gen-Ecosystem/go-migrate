@@ -504,6 +504,30 @@ database. The CLI `create` command scaffolds local files. The MCP
 planning, execution and recovery on ClickHouse Cloud remain pending.
 [ClickHouse Cloud compatibility](https://clickhouse.com/docs/whats-new/cloud-compatibility)
 
+## Neo4j schema catalogs
+
+Use `gomigrate --driver neo4j --dir ./migrations lint` to check versioned
+Cypher files offline. A version contains one named schema change in its
+`.up.cypher` file and can include the reverse change in a matching
+`.down.cypher` file. For example, these two files create and remove a
+uniqueness constraint on the email property of `Person` nodes.
+
+`001_person_email.up.cypher`
+
+```cypher
+CREATE CONSTRAINT person_email_unique FOR (p:Person) REQUIRE p.email IS UNIQUE
+```
+
+`001_person_email.down.cypher`
+
+```cypher
+DROP CONSTRAINT person_email_unique
+```
+
+The compiler checks named node range indexes and node property uniqueness
+constraints. Credentials are optional for lint. The MCP `lint` tool accepts
+the same catalog. Database execution and recovery are pending.
+
 ## SQLite driver selection
 
 `sqlite` and its `sqlite3` alias use the pure-Go driver in the CLI. A build

@@ -31,6 +31,10 @@ type nativeSession interface {
 	close() error
 }
 
+func (g *globals) hasSQLSourceOptions(m config.Migrations) bool {
+	return g.remoteSource() || m.Table != "" || m.LockTimeout != 0 || m.AllowMissing || m.AllowOutOfOrder || m.BaselineOnMigrate != "" || len(m.Contexts) != 0 || len(m.Labels) != 0 || len(m.Placeholders) != 0
+}
+
 type nativeProfile struct {
 	name       string
 	sqlPreview bool
@@ -47,6 +51,9 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
+	if isNeo4j(driver) {
+		return neo4jCreateError()
+	}
 	profile, ok := nativeProfileFor(driver)
 	if !ok {
 		return nil
