@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 
@@ -45,13 +46,15 @@ var errNoMigrationsDir = errors.New("migrations directory not found (run `gomigr
 
 // globals holds the persistent flags shared by every command.
 type globals struct {
-	configPath string
-	overrides  config.Overrides
-	logLevel   string
-	logFormat  string
-	output     string
-	stderr     io.Writer
-	getenv     func(string) (string, bool)
+	configPath   string
+	githubSource *migrate.GitHubSource
+	githubClient *http.Client
+	overrides    config.Overrides
+	logLevel     string
+	logFormat    string
+	output       string
+	stderr       io.Writer
+	getenv       func(string) (string, bool)
 }
 
 func (g *globals) json() bool { return strings.EqualFold(g.output, "json") }
@@ -88,6 +91,7 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 // need no global state.
 func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (string, bool)) (*cobra.Command, *globals) {
 	g := &globals{stderr: stderr, getenv: getenv}
+	var githubSpec string
 	root := &cobra.Command{
 		Use:           "gomigrate",
 		Short:         "Versioned SQL and Go migrations for PostgreSQL, MySQL, SQLite, SQL Server, Oracle and Db2",
@@ -95,12 +99,30 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
+		if !root.PersistentFlags().Changed("github-source") {
+			return nil
+		}
+		src, err := g.parseGitHubSource(githubSpec)
+		if err != nil {
+			return err
+		}
+		g.githubSource = src
+		if root.PersistentFlags().Changed("dir") {
+			return fmt.Errorf("--github-source and --dir are mutually exclusive: %w", migrate.ErrInvalidArgument)
+		}
+		if cmd.Name() == "init" || cmd.Name() == "create" {
+			return g.requireWritableSource()
+		}
+		return nil
+	}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
 	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlserver | oracle | db2 (inferred from the DSN when omitted)")
+	pf.StringVar(&githubSpec, "github-source", "", "immutable GitHub SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; token from GOMIGRATE_GITHUB_TOKEN")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
 	pf.StringSliceVar(&g.overrides.Contexts, "context", nil, "active contexts for Context-targeted migrations (repeatable)")
@@ -134,7 +156,12 @@ func (g *globals) loadConfig(use config.Use) (config.Config, error) {
 	if !explicit {
 		path = config.DefaultPath
 	}
-	return config.Load(path, explicit, g.overrides, g.getenv, use)
+	overrides := g.overrides
+	if g.githubSource != nil {
+		// A local directory is irrelevant to a selected remote source, including its environment expansion.
+		overrides.Dir = "."
+	}
+	return config.Load(path, explicit, overrides, g.getenv, use)
 }
 
 func (g *globals) open(ctx context.Context) (*session, error) {
@@ -145,8 +172,10 @@ func (g *globals) open(ctx context.Context) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st, err := os.Stat(cfg.Migrations.Dir); err != nil || !st.IsDir() {
-		return nil, fmt.Errorf("%q: %w", cfg.Migrations.Dir, errNoMigrationsDir)
+	if g.githubSource == nil {
+		if st, err := os.Stat(cfg.Migrations.Dir); err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("%q: %w", cfg.Migrations.Dir, errNoMigrationsDir)
+		}
 	}
 	db, dialectName, endpoint, err := config.OpenWithEndpoint(ctx, cfg.Database)
 	if err != nil {
@@ -157,7 +186,7 @@ func (g *globals) open(ctx context.Context) (*session, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	opts := append(migratorOptions(cfg, logger), migrate.WithApprovalEndpoint(endpoint))
+	opts := append(g.migratorOptions(ctx, cfg, logger), migrate.WithApprovalEndpoint(endpoint))
 	m, err := migrate.New(db, dialectName, opts...)
 	if err != nil {
 		_ = db.Close()
@@ -166,9 +195,10 @@ func (g *globals) open(ctx context.Context) (*session, error) {
 	return &session{db: db, m: m, cfg: cfg, dialect: dialectName}, nil
 }
 
-func migratorOptions(cfg config.Config, logger halolog.Logger) []migrate.Option {
+func (g *globals) migratorOptions(ctx context.Context, cfg config.Config, logger halolog.Logger) []migrate.Option {
 	mc := cfg.Migrations
-	opts := append(migrationSourceOptions(mc),
+	opts := g.migrationSourceOptions(ctx, mc)
+	opts = append(opts,
 		migrate.WithLogger(logger),
 		migrate.WithAllowOutOfOrder(mc.AllowOutOfOrder),
 		migrate.WithAllowMissing(mc.AllowMissing),
@@ -182,12 +212,17 @@ func migratorOptions(cfg config.Config, logger halolog.Logger) []migrate.Option 
 	return opts
 }
 
-func migrationSourceOptions(mc config.Migrations) []migrate.Option {
-	opts := []migrate.Option{
-		migrate.WithFS(os.DirFS(mc.Dir)),
+func (g *globals) migrationSourceOptions(ctx context.Context, mc config.Migrations) []migrate.Option {
+	opts := []migrate.Option{}
+	if g.githubSource != nil {
+		opts = append(opts, migrate.WithGitHubSource(ctx, *g.githubSource))
+	} else {
+		opts = append(opts, migrate.WithFS(os.DirFS(mc.Dir)))
+	}
+	opts = append(opts,
 		migrate.WithContexts(mc.Contexts...),
 		migrate.WithLabels(mc.Labels...),
-	}
+	)
 	if mc.Table != "" {
 		opts = append(opts, migrate.WithTable(mc.Table)) // also sets the ${migrate:table} placeholder
 	}

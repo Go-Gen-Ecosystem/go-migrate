@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path"
@@ -46,7 +47,7 @@ func newLintCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			findings, err := lintMigrations(cfg)
+			findings, err := g.lintMigrations(cmd.Context(), cfg)
 			if err != nil {
 				return err
 			}
@@ -54,7 +55,11 @@ func newLintCmd(g *globals) *cobra.Command {
 			switch strings.ToLower(g.output) {
 			case "github":
 				p.json = false
-				writeGitHub(p, cfg.Migrations.Dir, findings)
+				dir := cfg.Migrations.Dir
+				if g.githubSource != nil {
+					dir = g.githubSource.Dir
+				}
+				writeGitHub(p, dir, findings)
 			case "text", "json":
 				p.findings(findings)
 			default:
@@ -70,10 +75,6 @@ func newLintCmd(g *globals) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&failOn, "fail-on", "error", "exit with code 3 when a finding has at least this severity: error | warning | info | never")
 	return cmd
-}
-
-func lintMigrations(cfg config.Config) ([]migrate.Finding, error) {
-	return migrate.Lint(cfg.Database.Driver, migrationSourceOptions(cfg.Migrations)...)
 }
 
 // writeGitHub prints GitHub Actions workflow commands, which render as
@@ -93,4 +94,8 @@ func ghData(s string) string {
 
 func ghProperty(s string) string {
 	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A", ":", "%3A", ",", "%2C").Replace(s)
+}
+
+func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migrate.Finding, error) {
+	return migrate.Lint(cfg.Database.Driver, g.migrationSourceOptions(ctx, cfg.Migrations)...)
 }

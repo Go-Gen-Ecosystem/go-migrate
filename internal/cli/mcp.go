@@ -232,16 +232,19 @@ func planDown(ctx context.Context, s *session, target migrate.DownTarget) (planJ
 	return newPlan(s.m, migrate.Down, ms, id, true), nil
 }
 
-func (t tools) lint(_ context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, envelope, error) {
+func (t tools) lint(ctx context.Context, _ *mcp.CallToolRequest, _ noInput) (*mcp.CallToolResult, envelope, error) {
 	cfg, err := t.g.loadConfig(config.ForLint)
 	if err != nil {
 		return respond("lint", newFindings(nil), err)
 	}
-	findings, err := lintMigrations(cfg)
+	findings, err := t.g.lintMigrations(ctx, cfg)
 	return respond("lint", newFindings(findings), err)
 }
 
 func (t tools) create(ctx context.Context, _ *mcp.CallToolRequest, in createInput) (*mcp.CallToolResult, envelope, error) {
+	if err := t.g.requireWritableSource(); err != nil {
+		return respond("create_migration", nil, err)
+	}
 	if directiveLine.MatchString(in.Up) || directiveLine.MatchString(in.Down) {
 		return respond("create_migration", nil, errDirectiveNotAllowed)
 	}
@@ -254,7 +257,7 @@ func (t tools) create(ctx context.Context, _ *mcp.CallToolRequest, in createInpu
 	var findings []migrate.Finding
 	version, files, err := createMigration(ctx, cfg.Migrations.Dir, draft, func() error {
 		var lintErr error
-		findings, lintErr = lintMigrations(cfg)
+		findings, lintErr = t.g.lintMigrations(ctx, cfg)
 		return lintErr
 	})
 	if err != nil {

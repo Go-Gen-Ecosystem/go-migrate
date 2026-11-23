@@ -164,6 +164,24 @@ Supply the manifest with the application or through a trusted release channel.
 check aborts construction. Once built, the migrator plans and executes from
 memory in the same order as a local catalog.
 
+### Load a directory from GitHub
+
+`--github-source` reads SQL directly from a GitHub.com repository. Supply the
+owner, repository, full 40-character commit SHA and an optional directory.
+For example, lint the SQLite migrations from the commit used for v1.1.1:
+
+```bash
+gomigrate lint --driver sqlite --github-source 'Go-Gen-Ecosystem/go-migrate@6bae73ca46e1ec56eaa215d22fd4306072960cdf:examples/migrations'
+```
+
+The library accepts the same source through `WithGitHubSource(ctx, GitHubSource{Owner: owner, Repository: repo, Commit: sha, Dir: dir})`.
+Choose the commit through your release process. The reader discovers SQL files
+in its Git tree and verifies each download against the size and Git blob ID
+before parsing it. If GitHub truncates the recursive repository tree, loading
+stops, even when the selected directory is small. For a private repository,
+use a fine-grained token with **Contents: read** on that repository. Set
+`GOMIGRATE_GITHUB_TOKEN` for the CLI or `GitHubSource.Token` for the library.
+
 ## Migration files
 
 | File | Meaning |
@@ -448,7 +466,7 @@ Global flags:
 | Purpose | Flags |
 |---|---|
 | Connection | `--config`, `--dsn`, `--driver` |
-| Migrations | `--dir`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
+| Migrations | `--dir`, `--github-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
 | Output | `-o text\|json` |
 | Logging | `--log-level`, `--log-format` |
 

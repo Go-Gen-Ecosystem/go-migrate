@@ -88,13 +88,29 @@ func (s RemoteSource) walk(ctx context.Context, visit func(name string, data []b
 	if len(entries) == 0 {
 		return nil
 	}
+	client := sourceHTTPClient(s.Client)
+	return walkRemoteResults(ctx, len(entries), concurrency, func(ctx context.Context, i int) ([]byte, error) {
+		return downloadRemote(ctx, client, base, entries[i])
+	}, func(i int, data []byte, err error) error {
+		return visit(entries[i].file.Path, data, err)
+	})
+}
+
+// Copy the caller's client before disabling redirects. A source credential
+// belongs to its original host even when the caller usually follows redirects.
+func sourceHTTPClient(configured *http.Client) *http.Client {
 	client := http.Client{Timeout: 30 * time.Second}
-	if s.Client != nil {
-		client = *s.Client
+	if configured != nil {
+		client = *configured
 	}
-	// Returning ErrUseLastResponse also prevents invoking a caller's redirect
-	// callback, which might itself follow a redirect or reveal a signed URL.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
+// A bounded sliding window preserves directory walk order without retaining the
+// entire downloaded catalog. Every started request is canceled and joined, even
+// when the scanner or an earlier download fails.
+func walkRemoteResults(ctx context.Context, count, concurrency int, download func(context.Context, int) ([]byte, error), visit func(int, []byte, error) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() {
@@ -105,14 +121,14 @@ func (s RemoteSource) walk(ctx context.Context, visit func(name string, data []b
 		data []byte
 		err  error
 	}
-	window := make([]chan result, concurrency)
+	window := make([]chan result, min(concurrency, count))
 	for slot := range window {
 		ready := make(chan result)
 		window[slot] = ready
 		workers.Go(func() {
 			// Reuse this slot only after its previous result has been consumed.
-			for i := slot; i < len(entries) && ctx.Err() == nil; i += concurrency {
-				data, err := downloadRemote(ctx, &client, base, entries[i])
+			for i := slot; i < count && ctx.Err() == nil; i += len(window) {
+				data, err := download(ctx, i)
 				select {
 				case ready <- result{data, err}:
 				case <-ctx.Done():
@@ -121,14 +137,14 @@ func (s RemoteSource) walk(ctx context.Context, visit func(name string, data []b
 			}
 		})
 	}
-	for i, entry := range entries {
+	for i := range count {
 		var downloaded result
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case downloaded = <-window[i%concurrency]:
+		case downloaded = <-window[i%len(window)]:
 		}
-		if err := visit(entry.file.Path, downloaded.data, downloaded.err); err != nil {
+		if err := visit(i, downloaded.data, downloaded.err); err != nil {
 			return err
 		}
 	}
@@ -238,29 +254,39 @@ func downloadRemote(ctx context.Context, client *http.Client, base *url.URL, ent
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, remoteReadError(ctx, err)
+		return nil, sourceReadError(ctx, err, "remote source")
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("remote source: HTTP status %d", resp.StatusCode)
 	}
-	if resp.ContentLength >= 0 && resp.ContentLength != entry.file.Size {
-		return nil, errors.New("remote source: response length does not match manifest")
-	}
-	data, err := readRemoteBody(resp.Body, entry.file.Size)
+	data, err := readExactPayload(ctx, resp, entry.file.Size, "remote source", "manifest")
 	if err != nil {
-		return nil, remoteReadError(ctx, err)
+		return nil, err
+	}
+	if sha256.Sum256(data) != entry.hash {
+		return nil, errors.New("remote source: SHA-256 does not match manifest")
+	}
+	return data, nil
+}
+
+// Check both the declared length and the end of the stream, including when
+// a chunked response carries no Content-Length. The caller verifies the digest.
+func readExactPayload(ctx context.Context, resp *http.Response, size int64, origin, metadata string) ([]byte, error) {
+	if resp.ContentLength >= 0 && resp.ContentLength != size {
+		return nil, fmt.Errorf("%s: response length does not match %s", origin, metadata)
+	}
+	data, err := readRemoteBody(resp.Body, size)
+	if err != nil {
+		return nil, sourceReadError(ctx, err, origin)
 	}
 	var extra [1]byte
 	n, err := io.ReadFull(resp.Body, extra[:])
 	if n != 0 {
-		return nil, errors.New("remote source: response exceeds manifest size")
+		return nil, fmt.Errorf("%s: response exceeds %s size", origin, metadata)
 	}
 	if err != io.EOF {
-		return nil, remoteReadError(ctx, err)
-	}
-	if sha256.Sum256(data) != entry.hash {
-		return nil, errors.New("remote source: SHA-256 does not match manifest")
+		return nil, sourceReadError(ctx, err, origin)
 	}
 	return data, nil
 }
@@ -281,7 +307,7 @@ func readRemoteBody(r io.Reader, size int64) ([]byte, error) {
 
 // Transport and body errors can embed full URLs, credentials, or arbitrary
 // server text. Only stable context identities are safe to propagate.
-func remoteReadError(ctx context.Context, err error) error {
+func sourceReadError(ctx context.Context, err error, prefix string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -291,5 +317,5 @@ func remoteReadError(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
 	}
-	return errors.New("remote source: HTTPS request or body read failed")
+	return errors.New(prefix + ": HTTPS request or body read failed")
 }
