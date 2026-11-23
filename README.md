@@ -713,10 +713,31 @@ fmt.Println(sqlText)
 
 The rendered SQL qualifies the table with the requested schema. The checksum
 identifies its canonical Up definition before schema binding. Catalog loading
-works offline. Native CockroachDB execution and recovery are pending.
+works offline.
 The PostgreSQL execution path rejects CockroachDB because its session advisory
 lock compatibility functions can return success to competing clients for
 the same key. [CockroachDB compatibility](https://www.cockroachlabs.com/docs/stable/postgresql-compatibility)
+
+### Execute a reviewed CockroachDB table migration in Go
+
+Pass a CockroachDB `*sql.DB`, an existing application schema, and the catalog
+to `cockroachdb.NewRunner`. Call `Initialize(ctx)` to create the coordinator.
+`Plan(ctx, migrate.Up)` previews one change. After review, pass its ID to
+`Execute(ctx, migrate.Up, approvedID)`. Use `migrate.Down` for the most
+recently applied version. An empty Up plan has an empty version.
+
+The executor first reserves the plan in the database. A serializable
+transaction then runs the table DDL with `autocommit_before_ddl` disabled and
+records the result. A separate transaction checks the visible table identity
+and definition before publishing history. Changes to the reviewed revision or
+target invalidate the plan.
+
+If execution is interrupted, open a runner with the same database and schema.
+A nil catalog suffices for recovery. `InspectClaim(ctx)` shows the token and
+which action the database evidence permits. Use `Resume(ctx, token)` to
+publish a verified result or `CancelClaim(ctx, token)` to release an
+undispatched reservation. Neither action issues application DDL. If neither
+action is available, inspect the physical table and the outstanding claim.
 
 ## SQLite driver selection
 
