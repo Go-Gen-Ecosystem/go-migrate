@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlschema"
 )
 
 var errRuntimeTableAbsent = errors.New("runtime table is absent")
@@ -108,7 +109,7 @@ func descriptorTokens(text string) ([]descriptorToken, bool) {
 			i++
 			tokens = append(tokens, descriptorToken{text[start:i], 'p', start, i})
 		default:
-			for i < len(text) && (nameByte(text[i]) || text[i] == '-') {
+			for i < len(text) && (cqlschema.NameByte(text[i]) || text[i] == '-') {
 				i++
 			}
 			if i == start {

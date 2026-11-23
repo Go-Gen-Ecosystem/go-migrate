@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
-	"unsafe"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/nativecatalog"
@@ -264,29 +263,5 @@ func TestCatalogRejectsFileAmbiguityAndForeignFormats(t *testing.T) {
 	}
 	if err := ValidateCatalog(nil); !errors.Is(err, migrate.ErrInvalidArgument) {
 		t.Fatal("nil filesystem accepted")
-	}
-}
-
-func TestCatalogRetainedIdentifiersAndTypesDoNotPinSource(t *testing.T) {
-	// Exercise the exact production retention boundary over a large source
-	// allocation, including nativeType's lowercase no-conversion fast path.
-	backing := strings.Repeat(" ", 32<<10) + "events text"
-	p := tableParser{scan: scanner{input: backing}}
-	p.advance()
-	name, ok := p.identifier(48)
-	if !ok {
-		t.Fatal("identifier fixture invalid")
-	}
-	typeName, ok := nativeType(p.current)
-	if !ok {
-		t.Fatal("type fixture invalid")
-	}
-	start := uintptr(unsafe.Pointer(unsafe.StringData(backing)))
-	end := start + uintptr(len(backing))
-	for _, value := range []string{name, typeName} {
-		address := uintptr(unsafe.Pointer(unsafe.StringData(value)))
-		if address >= start && address < end {
-			t.Fatal("retained catalog value pins full source allocation")
-		}
 	}
 }

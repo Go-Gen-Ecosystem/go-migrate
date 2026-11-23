@@ -41,7 +41,7 @@ func tableFixture(t *testing.T) (*fixtureMetadata, targetSnapshot, Statement) {
 }
 
 func tableDescriptorFixture(st Statement, id string) []map[string]any {
-	create := strings.Replace(renderCreate(st), "CREATE TABLE ", "CREATE TABLE \"app\".", 1)
+	create := strings.Replace(st.CQL, "CREATE TABLE ", "CREATE TABLE \"app\".", 1)
 	create += " WITH ID = " + id
 	if len(st.ClusteringKey) != 0 {
 		order := make([]string, 0, len(st.ClusteringKey))

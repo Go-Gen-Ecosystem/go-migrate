@@ -6,15 +6,12 @@
 package cassandra
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"io/fs"
 	"regexp"
 	"slices"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
-	"github.com/go-gen-ecosystem/go-migrate/internal/nativecatalog"
-	"github.com/go-gen-ecosystem/go-migrate/internal/source"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlschema"
 )
 
 // Migration is independent metadata. Checksum covers the exact canonical Up
@@ -45,15 +42,14 @@ var numericVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*$`)
 // ASCII letters/digits/underscores; quoted names preserve case. Unquoted names
 // must start with a letter. gomigrate_* and GoMigrateControl are reserved.
 func ParseCatalog(fsys fs.FS) (*Catalog, error) {
-	pairs, err := nativecatalog.Load(fsys, ".cql", compileStatement)
+	entries, err := cqlschema.Load(fsys, reserved)
 	if err != nil {
 		return nil, err
 	}
-	catalog := &Catalog{migrations: make([]Migration, 0, len(pairs)), statements: make(map[string]statementPair, len(pairs))}
-	for _, pair := range pairs {
-		hash := sha256.Sum256([]byte(pair.Up.CQL))
-		catalog.migrations = append(catalog.migrations, Migration{Version: pair.Version, Description: pair.Description, Checksum: hex.EncodeToString(hash[:]), UpFile: pair.UpFile, DownFile: pair.DownFile, Reversible: pair.DownFile != ""})
-		catalog.statements[pair.Version] = statementPair{pair.Up, pair.Down}
+	catalog := &Catalog{migrations: make([]Migration, 0, len(entries)), statements: make(map[string]statementPair, len(entries))}
+	for _, entry := range entries {
+		catalog.migrations = append(catalog.migrations, Migration(cqlschema.Metadata(entry)))
+		catalog.statements[entry.Version] = statementPair{fromCompiled(entry.Up), fromCompiled(entry.Down)}
 	}
 	return catalog, nil
 }
@@ -78,13 +74,11 @@ func (c *Catalog) Statement(version string, direction migrate.Direction) (Statem
 	if c == nil {
 		return Statement{}, migrate.ErrInvalidArgument
 	}
-	if len(version) > 128 || !numericVersion.MatchString(version) {
-		return Statement{}, migrate.ErrInvalidVersion
+	canonical, err := cqlschema.Selector(version, direction)
+	if err != nil {
+		return Statement{}, err
 	}
-	if direction != migrate.Up && direction != migrate.Down {
-		return Statement{}, migrate.ErrInvalidArgument
-	}
-	pair, ok := c.statements[source.Canonical(version)]
+	pair, ok := c.statements[canonical]
 	if !ok {
 		return Statement{}, migrate.ErrVersionNotFound
 	}

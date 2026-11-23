@@ -14,6 +14,7 @@ import (
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlschema"
 )
 
 // ErrEvidence means table absence, identity or supported schema is unproved.
@@ -238,7 +239,7 @@ func readColumn(row map[string]any) (columnEvidence, error) {
 	kind, kindOK := metadataString(row, "kind")
 	order, orderOK := metadataString(row, "clustering_order")
 	position, positionOK := metadataInt(row["position"])
-	native, nativeOK := nativeType(cqlToken{text: typeName})
+	native, nativeOK := cqlschema.NativeType(typeName)
 	if !nameOK || !validCQLName(name, 128) || !typeOK || !nativeOK || !kindOK || !orderOK || !positionOK {
 		return columnEvidence{}, ErrEvidence
 	}

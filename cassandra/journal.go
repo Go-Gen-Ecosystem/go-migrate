@@ -20,6 +20,7 @@ import (
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlschema"
 	"github.com/go-gen-ecosystem/go-migrate/internal/source"
 )
 
@@ -453,7 +454,7 @@ func validateJournal(state journalState) error {
 			return ErrControlState
 		}
 		for n := range len(table.Name) {
-			if !nameByte(table.Name[n]) {
+			if !cqlschema.NameByte(table.Name[n]) {
 				return ErrControlState
 			}
 		}

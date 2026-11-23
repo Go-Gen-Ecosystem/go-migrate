@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package cassandra
+package cqlschema
 
 import "strings"
 
@@ -32,7 +32,7 @@ func (s *scanner) next() cqlToken {
 	if c == '"' {
 		s.position++
 		start = s.position
-		for s.position < len(s.input) && nameByte(s.input[s.position]) {
+		for s.position < len(s.input) && NameByte(s.input[s.position]) {
 			s.position++
 		}
 		if start == s.position || s.position >= len(s.input) || s.input[s.position] != '"' {
@@ -45,7 +45,7 @@ func (s *scanner) next() cqlToken {
 	}
 	if letter(c) {
 		s.position++
-		for s.position < len(s.input) && nameByte(s.input[s.position]) {
+		for s.position < len(s.input) && NameByte(s.input[s.position]) {
 			s.position++
 		}
 		return cqlToken{text: s.input[start:s.position]}
@@ -82,5 +82,7 @@ func (s *scanner) skip() bool {
 	return false
 }
 
-func letter(c byte) bool   { return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
-func nameByte(c byte) bool { return letter(c) || c >= '0' && c <= '9' || c == '_' }
+func letter(c byte) bool { return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
+
+// NameByte reports an admitted ASCII identifier byte after the first character.
+func NameByte(c byte) bool { return letter(c) || c >= '0' && c <= '9' || c == '_' }

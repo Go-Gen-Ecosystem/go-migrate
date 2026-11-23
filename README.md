@@ -684,6 +684,28 @@ Recovery issues no application DDL and also works through
 after reservation and before dispatch can leave a pending claim that requires
 operator investigation.
 
+## ScyllaDB 6.2 CQL catalogs
+
+Use `scylladb.ParseCatalog` to validate versioned table definitions offline
+and inspect their canonical CQL. For example, `1_events.up.cql` can contain
+`CREATE TABLE events (tenant uuid, seq int, PRIMARY KEY (tenant, seq))`.
+Its optional `1_events.down.cql` can contain `DROP TABLE events`.
+
+```go
+catalog, err := scylladb.ParseCatalog(os.DirFS("migrations"))
+if err != nil {
+    return err
+}
+statement, err := catalog.Statement("1", migrate.Up)
+if err != nil {
+    return err
+}
+fmt.Println(statement.CQL)
+```
+
+The compiler applies ScyllaDB's identifier rules and preserves the order of
+partition and clustering keys. The Go API currently covers catalog authoring.
+
 ## CockroachDB table catalogs
 
 The Go package `cockroachdb` reads pairs such as `1_accounts.up.sql` and
