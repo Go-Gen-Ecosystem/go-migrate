@@ -30,7 +30,8 @@ type Finding struct {
 // database: long exclusive locks, table rewrites, data loss, changes that
 // break running application versions and unsupported syntax. Use it as a CI
 // gate or to let an AI agent review a migration before it is applied.
-// The "redshift" and "firebird" dialects support static analysis only.
+// The "redshift" and "firebird" dialects here support static analysis only.
+// The firebird package executes its versioned table catalog through a native runner.
 func Lint(dialectName string, opts ...Option) ([]Finding, error) {
 	m, err := build(nil, dialectName, opts)
 	if err != nil {

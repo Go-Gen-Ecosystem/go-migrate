@@ -27,7 +27,7 @@ func TestPlanBindsTargetRevisionAndPhysicalIncarnation(t *testing.T) {
 		t.Fatalf("next Up: %v", err)
 	}
 	up, err := buildPlan(entry, st, migrate.Up, objectState{})
-	if err != nil || !validDigest(up.ID) || up.Version != "1" {
+	if err != nil || !validDigest(up.ID) || up.Version != "1" || up.Description != "items" || !up.Reversible {
 		t.Fatalf("Up preview: %+v, %v", up, err)
 	}
 	for _, change := range []func(*journalState){

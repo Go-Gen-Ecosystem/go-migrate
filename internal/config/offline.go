@@ -8,18 +8,12 @@ import (
 	"strings"
 )
 
-// These SQL profiles support static analysis on the local migration source.
-const (
-	RedshiftDriver = "redshift"
-	FirebirdDriver = "firebird"
-)
+// RedshiftDriver selects static SQL analysis on the local migration source.
+const RedshiftDriver = "redshift"
 
 // ErrRedshiftOffline prevents the offline profile from selecting a PostgreSQL
 // pool or suggesting that migration execution is available.
 var ErrRedshiftOffline = errors.New("the Redshift profile supports offline SQL lint only; database operations are unavailable")
-
-// ErrFirebirdOffline rejects a database operation on the Firebird lint profile.
-var ErrFirebirdOffline = errors.New("the Firebird profile supports offline SQL lint only; database operations are unavailable")
 
 type offlineSQLProfile struct {
 	name string
@@ -28,7 +22,6 @@ type offlineSQLProfile struct {
 
 var offlineSQLProfiles = map[string]offlineSQLProfile{
 	RedshiftDriver: {name: "Redshift", err: ErrRedshiftOffline},
-	FirebirdDriver: {name: "Firebird", err: ErrFirebirdOffline},
 }
 
 // OfflineSQLName is the display name of a lint-only SQL driver, or empty.

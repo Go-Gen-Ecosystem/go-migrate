@@ -265,13 +265,16 @@ func fbNativeExternalDDL(t *testing.T, operation string) {
 	f := fbNativeOpen(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
-	runner := fbNativeRunner(t, f.db, f.catalog)
-	if err := runner.Initialize(ctx); err != nil {
-		t.Fatal("initialize external-DDL fixture")
+	statement, statementErr := f.catalog.Statement("1", migrate.Up)
+	if statementErr != nil {
+		t.Fatal("compile independent baseline statement")
 	}
-	up := fbNativePlan(t, ctx, runner, migrate.Up)
-	if _, err := runner.Execute(ctx, migrate.Up, up.ID); err != nil {
-		t.Fatal("seed owned application table")
+	upSQL, statementErr := statement.SQL()
+	if statementErr != nil {
+		t.Fatal("render independent baseline statement")
+	}
+	if err := fbNativeAdminStatements(ctx, f.db, upSQL); err != nil {
+		t.Fatal("seed independent baseline")
 	}
 	// The exact independent replacement sequence must work without a runner
 	// transaction before its rejection can count as protection.
@@ -282,25 +285,20 @@ func fbNativeExternalDDL(t *testing.T, operation string) {
 		case "index":
 			return fbNativeAdminStatements(ctx, f.db, `CREATE INDEX "NativeExtra" ON "NativeEvents" ("Flag")`)
 		default:
-			return fbNativeAdminReplace(ctx, f.db, `DROP TABLE "NativeEvents"`, up.SQL)
+			return fbNativeAdminReplace(ctx, f.db, `DROP TABLE "NativeEvents"`, upSQL)
 		}
 	}
 	if err := admin(ctx); err != nil {
 		t.Fatal("independent replacement baseline failed: ", err)
 	}
-	// The replacement invalidates the original receipt. Rebootstrap this owned
-	// test namespace rather than approving an already drifted object.
-	f.cleanup(t)
-	reopened, openErr := sql.Open("firebirdsql", f.dsn)
-	if openErr != nil {
-		t.Fatal("reopen owned baseline pool")
+	if err := fbNativeAdminStatements(ctx, f.db, `DROP TABLE "NativeEvents"`); err != nil {
+		t.Fatal("remove independently verified baseline")
 	}
-	f.db = reopened
-	runner = fbNativeRunner(t, f.db, f.catalog)
+	runner := fbNativeRunner(t, f.db, f.catalog)
 	if err := runner.Initialize(ctx); err != nil {
 		t.Fatal("initialize after baseline")
 	}
-	up = fbNativePlan(t, ctx, runner, migrate.Up)
+	up := fbNativePlan(t, ctx, runner, migrate.Up)
 	if _, err := runner.Execute(ctx, migrate.Up, up.ID); err != nil {
 		t.Fatal("seed after baseline")
 	}

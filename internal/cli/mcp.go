@@ -34,8 +34,8 @@ var (
 
 var directiveLine = regexp.MustCompile(`(?im)^\s*--\s*\+(?:migrate|goose)\b`)
 
-const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra table CQL and native CockroachDB table SQL.
-The redshift and firebird SQL profiles support offline lint only.
+const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra table CQL and native CockroachDB and Firebird table SQL.
+The redshift SQL profile supports offline lint only.
 Safe workflow: call status; author changes with create_migration; check them with lint;
 call plan to get the ordered SQL, canonical Cypher, CQL or Extended JSON commands and target-bound plan_id for review.
 MongoDB command files are authored manually; SQL creation, tags and lint overrides are unsupported.
@@ -43,6 +43,7 @@ ClickHouse uses the restricted local catalog and advances one distributed DDL st
 Neo4j schema files are authored manually; execution advances one schema statement per approved plan.
 Cassandra CQL files are authored manually; execution advances one qualified table change per approved plan. Scaffolding and claim cancellation are unsupported.
 CockroachDB uses manually authored paired .up.sql/.down.sql table files and advances one statement per approved plan; lint is structural only. Its token-bound claim recovery is operator-only.
+Firebird executes one reviewed paired table statement atomically; broad offline SQL lint remains available. Author native pairs manually. Operators can inspect commit receipts with the CLI receipt command.
 Only the operator can bootstrap native control state or inspect, resume or cancel claims through the CLI; no agent tool does so.
 Only the operator who starts
 the server can grant one apply or rollback attempt for that ID. The client acknowledges
@@ -311,11 +312,22 @@ func (t tools) apply(ctx context.Context, _ *mcp.CallToolRequest, in applyInput)
 	}
 	return t.withSession(ctx, "apply", func(ctx context.Context, s *session) (any, error) {
 		if s.native != nil {
-			if in.AllowLintErrors {
+			checker, checks := s.native.(nativeApplyChecker)
+			if in.AllowLintErrors && !checks {
 				profile, _ := nativeProfileFor(s.dialect)
 				return nil, fmt.Errorf("%s native catalogs do not support SQL lint overrides: %w", profile.name, migrate.ErrInvalidArgument)
 			}
-			return nativePreviewOrRun(ctx, s, nativeRequest{Direction: migrate.Up, Target: in.Target}, confirmed, in.PlanID)
+			req := nativeRequest{Direction: migrate.Up, Target: in.Target}
+			if confirmed && checks {
+				blocking, err := checker.checkApply(ctx, req, in.PlanID)
+				if err != nil {
+					return nil, err
+				}
+				if len(blocking) > 0 && !in.AllowLintErrors {
+					return newFindings(blocking), errLintBlocked
+				}
+			}
+			return nativePreviewOrRun(ctx, s, req, confirmed, in.PlanID)
 		}
 		pending, id, err := s.m.PlanWithID(ctx, in.Target)
 		if err != nil {

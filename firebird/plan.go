@@ -17,9 +17,10 @@ import (
 // Plan describes one Firebird table change. An empty Version means the Up
 // catalog is current. ID binds the exact statement to a database and revision.
 type Plan struct {
-	ID, Target, Version, Checksum, Table, Source, SQL string
-	Direction                                         migrate.Direction
-	Revision                                          int64
+	ID, Target, Version, Description, Checksum, Table, Source, SQL string
+	Direction                                                      migrate.Direction
+	Revision                                                       int64
+	Reversible                                                     bool
 }
 
 // Receipt records one committed change. Revision is the revision after it.
@@ -108,16 +109,32 @@ func buildPlan(entry *catalogEntry, st journalState, dir migrate.Direction, actu
 	statement := entry.up
 	if dir == migrate.Down {
 		row := st.Applied[len(st.Applied)-1]
-		if !actual.Exists || actual.Incarnation != row.Incarnation || actual.Shape != row.Shape {
-			return Plan{}, fmt.Errorf("version %s: the recorded Firebird table has changed: %w", row.Version, migrate.ErrPlanChanged)
+		if err := row.checkTable(actual); err != nil {
+			return Plan{}, err
 		}
 		statement = entry.down
-	} else if actual.Exists {
-		return Plan{}, fmt.Errorf("version %s: the target table already exists: %w", entry.metadata.Version, migrate.ErrPlanChanged)
+	} else if err := entry.checkAvailable(actual); err != nil {
+		return Plan{}, err
 	}
 	plan.Version, plan.Source, plan.Checksum = entry.metadata.Version, entry.metadata.Source, entry.metadata.Checksum
+	plan.Description = entry.metadata.Description
+	plan.Reversible = entry.metadata.Reversible
 	plan.Table, plan.SQL = statement.Table, statement.canonicalSQL()
 	plan.ID = fieldhash.Sum("go-migrate/firebird/step/v1", plan.Target, st.Instance, strconv.FormatInt(plan.Revision, 10),
 		plan.Direction.String(), plan.Version, plan.Source, plan.Checksum, plan.Table, plan.SQL, actual.Incarnation, actual.Shape)
 	return plan, nil
+}
+
+func (row Receipt) checkTable(actual objectState) error {
+	if !actual.Exists || actual.Incarnation != row.Incarnation || actual.Shape != row.Shape {
+		return fmt.Errorf("version %s: the recorded Firebird table has changed: %w", row.Version, migrate.ErrPlanChanged)
+	}
+	return nil
+}
+
+func (entry *catalogEntry) checkAvailable(actual objectState) error {
+	if actual.Exists {
+		return fmt.Errorf("version %s: the target table already exists: %w", entry.metadata.Version, migrate.ErrPlanChanged)
+	}
+	return nil
 }

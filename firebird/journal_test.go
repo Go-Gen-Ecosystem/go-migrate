@@ -18,6 +18,7 @@ import (
 // The fixture uses database/sql's actual transaction path, with no database
 // sockets or alternate journal implementation.
 type journalFixture struct {
+	widths                     map[string]int
 	query                      func(string, []driver.NamedValue) ([][]driver.Value, error)
 	exec                       func(string, []driver.NamedValue) error
 	execErr                    error
@@ -45,7 +46,9 @@ func (f *journalFixture) QueryContext(_ context.Context, query string, args []dr
 		return nil, err
 	}
 	columns := 1
-	if len(data) != 0 {
+	if width := f.widths[query]; width > 0 {
+		columns = width
+	} else if len(data) != 0 {
 		columns = len(data[0])
 	}
 	return &journalFixtureRows{data: data, columns: make([]string, columns)}, nil
@@ -145,7 +148,8 @@ func TestInitializeJournalUsesConsistentSnapshotsWithoutReadOnly(t *testing.T) {
 func journalTestMetadata(t *testing.T, query string, args []driver.NamedValue) [][]driver.Value {
 	t.Helper()
 	if len(args) != 1 {
-		t.Fatal("unexpected metadata arguments")
+		t.Errorf("unexpected metadata arguments for %s", query)
+		return nil
 	}
 	for i, table := range journalTables {
 		if args[0].Value != table.name {
@@ -178,7 +182,7 @@ func journalTestMetadata(t *testing.T, query string, args []driver.NamedValue) [
 			return [][]driver.Value{{int64(0)}}
 		}
 	}
-	t.Fatal("unexpected journal metadata query")
+	t.Errorf("unexpected journal metadata query: %s", query)
 	return nil
 }
 

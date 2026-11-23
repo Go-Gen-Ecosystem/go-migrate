@@ -33,6 +33,11 @@ type nativeSession interface {
 	close() error
 }
 
+// Optional SQL risk policy for native backends that retain broad SQL lint.
+type nativeApplyChecker interface {
+	checkApply(context.Context, nativeRequest, string) ([]migrate.Finding, error)
+}
+
 func (g *globals) hasSQLSourceOptions(m config.Migrations) bool {
 	return g.remoteSource() || m.Table != "" || m.LockTimeout != 0 || m.AllowMissing || m.AllowOutOfOrder || m.BaselineOnMigrate != "" || len(m.Contexts) != 0 || len(m.Labels) != 0 || len(m.Placeholders) != 0
 }
@@ -59,6 +64,7 @@ var nativeProfiles = map[string]nativeProfile{
 	config.Neo4jDriver:       {name: "Neo4j", sqlPreview: true, previewLanguage: "Cypher"},
 	config.CassandraDriver:   {name: "Cassandra", sqlPreview: true, previewLanguage: "CQL"},
 	config.CockroachDBDriver: {name: "CockroachDB", sqlPreview: true, previewLanguage: "SQL"},
+	config.FirebirdDriver:    {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
 }
 
 func nativeProfileFor(driver string) (nativeProfile, bool) {
@@ -67,6 +73,9 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
+	if isFirebird(driver) {
+		return firebirdCreateError()
+	}
 	if isCockroachDB(driver) {
 		return cockroachDBCreateError()
 	}
@@ -124,7 +133,7 @@ func nativeGrantError(err error) error {
 
 func nativeControlOperation(operation string) bool {
 	switch operation {
-	case "bootstrap", "inspect-claim", "resume", "cancel-claim":
+	case "bootstrap", "inspect-claim", "resume", "cancel-claim", "receipt":
 		return true
 	default:
 		return false

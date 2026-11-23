@@ -150,6 +150,9 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if firebirdSelected(db.Driver, db.DSN) {
+		return "", "", ErrFirebirdConfig
+	}
 	if cockroachDBSelected(db.Driver, db.DSN) {
 		return "", "", ErrCockroachDBConfig
 	}

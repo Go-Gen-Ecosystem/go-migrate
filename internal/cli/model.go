@@ -12,6 +12,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/cassandra"
 	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
 	"github.com/go-gen-ecosystem/go-migrate/cockroachdb"
+	"github.com/go-gen-ecosystem/go-migrate/firebird"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
@@ -61,7 +62,7 @@ var cliCodes = []struct {
 	{config.ErrCassandraConfig, "invalid_argument"},
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
-	{config.ErrFirebirdOffline, "invalid_argument"},
+	{config.ErrFirebirdConfig, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
 	{errNoMigrationsDir, "no_migrations_dir"},
 	{ErrPending, "pending"},
@@ -97,6 +98,9 @@ func errorCodes(err error) []string {
 		{cassandra.ErrTopology, "cassandra_topology_unavailable"},
 		{cassandra.ErrEvidence, "cassandra_schema_unverified"},
 		{cockroachdb.ErrControlState, "cockroachdb_control_state"},
+		{firebird.ErrControlState, "firebird_control_state"},
+		{firebird.ErrEvidence, "firebird_schema_unverified"},
+		{firebird.ErrCoordinatorBusy, "firebird_coordinator_busy"},
 	} {
 		if errors.Is(err, cause.err) {
 			if len(base) == 1 && base[0] == "error" {
@@ -123,6 +127,8 @@ func errorCodes(err error) []string {
 		{neo4j.ErrControlState, "neo4j_control_state"},
 		{neo4j.ErrDatabase, "neo4j_database_unavailable"},
 		{cockroachdb.ErrDatabase, "cockroachdb_database_unavailable"},
+		{firebird.ErrDatabase, "firebird_database_unavailable"},
+		{config.ErrFirebirdConnect, "firebird_database_unavailable"},
 	} {
 		if errors.Is(err, native.err) {
 			return []string{native.code}

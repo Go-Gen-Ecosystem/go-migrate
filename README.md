@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra and CockroachDB through the CLI, Go API and MCP.
+The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, CockroachDB and Firebird 5 through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -933,7 +933,23 @@ The native Go runner applies one approved version per transaction on Firebird
 writable database and the compiled catalog. An operator calls
 `runner.Initialize(ctx)` to provision two control tables. Reserve
 `GOMIGRATE_FB_CONTROL` and `GOMIGRATE_FB_HISTORY` for the runner.
-The CLI and MCP Firebird profiles currently provide offline lint.
+
+For the CLI, set `GOMIGRATE_DSN` to a Firebird URI that selects your database.
+The CLI requires Srp256 authentication and encrypted transport. It runs
+one table migration per approval.
+
+```sh
+gomigrate --driver firebird bootstrap
+gomigrate --driver firebird up --sql
+gomigrate --driver firebird up --expect-plan "$APPROVED_UP_PLAN_ID"
+gomigrate --driver firebird receipt --plan-id "$APPROVED_UP_PLAN_ID" -o json
+```
+
+`status` reports the catalog and committed history. `validate` also checks
+each applied table's identity and definition and checks that the next table
+to create is absent. `receipt` works without the migration files. For MCP
+execution the operator starts the server with `--approve-apply` or
+`--approve-rollback` and the reviewed plan ID. Each grant permits one attempt.
 
 ```go
 runner, err := firebird.NewRunner(db, catalog)
@@ -1075,6 +1091,7 @@ Additional rules:
 |---|---|
 | `init` | write a config and `migrations/` |
 | `create NAME [--seq] [--pair]` | create a migration |
+| `receipt --plan-id ID` | look up a committed Firebird operation |
 | `lint [--fail-on LEVEL]` | static risk analysis |
 | `up [--to V] [--dry-run \| --sql] [--expect-plan ID]` | apply pending migrations |
 | `down [--steps N \| --to V \| --to-tag T \| --all] [--dry-run \| --sql] [--expect-plan ID]` | roll back |

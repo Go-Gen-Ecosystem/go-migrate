@@ -9,11 +9,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"net"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,16 +19,15 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	native "github.com/go-gen-ecosystem/go-migrate/firebird"
-	_ "github.com/nakagami/firebirdsql"
+	"github.com/go-gen-ecosystem/go-migrate/internal/testfixture"
 )
 
 const fbNativeTable = "NativeEvents"
 
 type fbNativeFixture struct {
-	db                            *sql.DB
-	dsn, path, guid, fileID, user string
-	owned                         bool
-	catalog                       *native.Catalog
+	db      *sql.DB
+	dsn     string
+	catalog *native.Catalog
 }
 
 func TestFirebirdRunnerNativeRefusesExternalDrift(t *testing.T) {
@@ -96,101 +91,11 @@ func fbNativeOpen(t *testing.T) *fbNativeFixture {
 	return fbNativeOpenDSN(t, os.Getenv("GOMIGRATE_TEST_FIREBIRD_DSN"))
 }
 
-// Databases are provisioned externally. A physical-file keyed ownership lock
-// serializes opt-in consumers, including aliases of the same database. The
-// suite only removes its own tables; it never creates or deletes database files.
 func fbNativeOpenDSN(t *testing.T, raw string) *fbNativeFixture {
 	t.Helper()
-	if raw == "" {
-		t.Skip("owned local Firebird fixture DSN not configured")
-	}
-	if os.Getenv("GOMIGRATE_TEST_FIREBIRD_DISPOSABLE") != "1" {
-		t.Fatal("explicit disposable Firebird fixture required")
-	}
-	if !strings.HasPrefix(raw, "firebird://") {
-		raw = "firebird://" + raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.User == nil || net.ParseIP(u.Hostname()) == nil || !net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" || u.Fragment != "" {
-		t.Fatal("native Firebird tests require an authenticated numeric loopback fixture URL")
-	}
-	q := u.Query()
-	q.Set("charset", "UTF8")
-	q.Set("wire_crypt", "required")
-	q.Set("auth_plugin_list", "Srp256,Srp")
-	u.RawQuery = q.Encode()
-	f := &fbNativeFixture{dsn: u.String(), user: u.User.Username()}
-	f.db, err = sql.Open("firebirdsql", f.dsn)
-	if err != nil {
-		t.Fatal("open externally provisioned native database")
-	}
-	f.db.SetMaxOpenConns(4)
-	f.db.SetMaxIdleConns(2)
-	t.Cleanup(func() { f.cleanup(t) })
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
-	if err != nil {
-		t.Fatal("external database identity transaction")
-	}
-	defer func() { _ = tx.Rollback() }()
-	var version string
-	if err := tx.QueryRowContext(ctx, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_GUID'),RDB$GET_CONTEXT('SYSTEM','DB_FILE_ID'),RDB$GET_CONTEXT('SYSTEM','DB_NAME'),RDB$GET_CONTEXT('SYSTEM','ENGINE_VERSION') FROM RDB$DATABASE").Scan(&f.guid, &f.fileID, &f.path, &version); err != nil || len(f.guid) != 38 || len(f.fileID) != 32 || f.path == "" || !strings.HasPrefix(version, "5.0.") {
-		t.Fatal("cannot certify external Firebird5 physical target")
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal("external database identity transaction did not complete")
-	}
-	key := sha256.Sum256([]byte(f.guid + "\x00" + f.fileID))
-	lock := filepath.Join(os.TempDir(), fmt.Sprintf("gomigrate-firebird-%x.lock", key[:16]))
-	for {
-		err = os.Mkdir(lock, 0700)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, os.ErrExist) {
-			t.Fatal("cannot acquire private Firebird test ownership")
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("externally provisioned Firebird database remains in use; no stale takeover")
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	handle, err := os.Open(lock)
-	if err != nil {
-		t.Fatal("open native ownership identity")
-	}
-	lockInfo, statErr := handle.Stat()
-	closeErr := handle.Close()
-	if statErr != nil || closeErr != nil {
-		t.Fatal("capture stable native ownership identity")
-	}
-	t.Cleanup(func() {
-		f.cleanup(t)
-		info, err := os.Lstat(lock)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !os.SameFile(info, lockInfo) {
-			t.Error("refuse replaced native ownership lock")
-			return
-		}
-		if err := os.Remove(lock); err != nil {
-			t.Error("remove exclusive Firebird test lock")
-		}
-	})
-	tx, err = f.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
-	if err != nil {
-		t.Fatal("empty database preflight")
-	}
-	defer func() { _ = tx.Rollback() }()
-	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0").Scan(&count); err != nil || count != 0 {
-		t.Fatal("external disposable Firebird database has preexisting objects; refusing mutation")
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal("empty database preflight did not complete")
-	}
-	f.owned = true
-	t.Logf("project=go-migrate owner=%s externally provisioned database=%s lock=%s; cleanup=verified test-table DROP,pool close,lock removal; database lifecycle belongs to external fixture", t.Name(), f.path, lock)
+	shared := testfixture.FirebirdDatabase(t, raw, fbNativeTable, "GOMIGRATE_FB_HISTORY", "GOMIGRATE_FB_CONTROL")
+	f := &fbNativeFixture{db: shared.DB, dsn: shared.DSN}
+	var err error
 	f.catalog, err = native.ParseCatalog(fstest.MapFS{
 		"1_events.up.sql":   {Data: []byte(`CREATE TABLE "NativeEvents" ("Id" INTEGER PRIMARY KEY,"Flag" BOOLEAN,"Born" DATE)`)},
 		"1_events.down.sql": {Data: []byte(`DROP TABLE "NativeEvents"`)},
@@ -199,68 +104,6 @@ func fbNativeOpenDSN(t *testing.T, raw string) *fbNativeFixture {
 		t.Fatal("compile native integration catalog")
 	}
 	return f
-}
-func (f *fbNativeFixture) cleanup(t *testing.T) {
-	t.Helper()
-	if f.db == nil {
-		return
-	}
-	defer func() {
-		if err := f.db.Close(); err != nil {
-			t.Error("close owned native Firebird pool")
-		}
-		f.db = nil
-	}()
-	if !f.owned {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-	defer cancel()
-	tx, err := f.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		t.Error("cleanup cannot open independent transaction")
-		return
-	}
-	defer func() { _ = tx.Rollback() }()
-	var guid, fileID string
-	if err := tx.QueryRowContext(ctx, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_GUID'),RDB$GET_CONTEXT('SYSTEM','DB_FILE_ID') FROM RDB$DATABASE").Scan(&guid, &fileID); err != nil || guid != f.guid || fileID != f.fileID {
-		t.Error("cleanup refuses changed physical database identity")
-		return
-	}
-	rows, err := tx.QueryContext(ctx, "SELECT TRIM(RDB$RELATION_NAME),TRIM(RDB$OWNER_NAME),COALESCE(RDB$RELATION_TYPE,0) FROM RDB$RELATIONS WHERE COALESCE(RDB$SYSTEM_FLAG,0)=0")
-	if err != nil {
-		t.Error("cleanup cannot inventory private database")
-		return
-	}
-	names := make(map[string]bool)
-	valid := true
-	for rows.Next() {
-		var name, owner string
-		var kind int
-		if err := rows.Scan(&name, &owner, &kind); err != nil {
-			valid = false
-			break
-		}
-		valid = valid && kind == 0 && strings.EqualFold(owner, f.user) && (name == fbNativeTable || name == "GOMIGRATE_FB_CONTROL" || name == "GOMIGRATE_FB_HISTORY")
-		names[name] = true
-	}
-	rowsErr, closeErr := rows.Err(), rows.Close()
-	if !valid || rowsErr != nil || closeErr != nil {
-		t.Error("cleanup refuses foreign or incomplete table inventory")
-		return
-	}
-	for _, name := range []string{fbNativeTable, "GOMIGRATE_FB_HISTORY", "GOMIGRATE_FB_CONTROL"} {
-		if names[name] {
-			if _, err := tx.ExecContext(ctx, `DROP TABLE "`+name+`"`); err != nil {
-				t.Error("cleanup cannot drop verified owned table")
-				return
-			}
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		t.Error("cleanup table transaction failed")
-		return
-	}
 }
 
 func fbNativeRunner(t *testing.T, db *sql.DB, cat *native.Catalog) *native.Runner {

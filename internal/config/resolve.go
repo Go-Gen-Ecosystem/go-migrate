@@ -64,7 +64,7 @@ func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use
 	if use == ForDatabase {
 		return nil
 	}
-	if use == ForLint && (strings.EqualFold(cfg.Database.Driver, CassandraDriver) || strings.EqualFold(cfg.Database.Driver, CockroachDBDriver)) && o.BaselineOnMigrate != "" {
+	if use == ForLint && (strings.EqualFold(cfg.Database.Driver, CassandraDriver) || strings.EqualFold(cfg.Database.Driver, CockroachDBDriver) || strings.EqualFold(cfg.Database.Driver, FirebirdDriver)) && o.BaselineOnMigrate != "" {
 		// SQL lint does not apply execution baselines. Preserve this explicit
 		// selector for native profiles so validation can reject it.
 		cfg.Migrations.BaselineOnMigrate = o.BaselineOnMigrate
@@ -91,8 +91,11 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
-	if strings.EqualFold(strings.TrimSpace(name), CockroachDBDriver) {
-		name = CockroachDBDriver
+	for _, native := range []string{CockroachDBDriver, FirebirdDriver} {
+		if strings.EqualFold(strings.TrimSpace(name), native) {
+			name = native
+			break
+		}
 	}
 	if use == ForCreate {
 		// Creation needs only the file format. An absent driver preserves the
@@ -114,7 +117,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 			return errCannotInferDriver
 		}
 		offline := Database{Driver: name}
-		if strings.EqualFold(name, CassandraDriver) || strings.EqualFold(name, CockroachDBDriver) {
+		if strings.EqualFold(name, CassandraDriver) || strings.EqualFold(name, CockroachDBDriver) || strings.EqualFold(name, FirebirdDriver) {
 			offline.Cluster = db.Cluster
 		}
 		if strings.EqualFold(name, ClickHouseDriver) || strings.EqualFold(name, ClickHouseCloudDriver) {
@@ -146,7 +149,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
 		return err
 	}
-	if strings.EqualFold(db.Driver, Neo4jDriver) || strings.EqualFold(db.Driver, CassandraDriver) || strings.EqualFold(db.Driver, CockroachDBDriver) {
+	if strings.EqualFold(db.Driver, Neo4jDriver) || strings.EqualFold(db.Driver, CassandraDriver) || strings.EqualFold(db.Driver, CockroachDBDriver) || strings.EqualFold(db.Driver, FirebirdDriver) {
 		db.selectNativeURIFields(dsn.source)
 	}
 	if err := db.resolveCluster(o.Cluster, lookup); err != nil {
@@ -168,7 +171,7 @@ func (db *Database) selectNativeURIFields(priority source) {
 	if err != nil {
 		return
 	}
-	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || strings.EqualFold(db.Driver, CockroachDBDriver) && (u.Scheme == "cockroachdb" || u.Scheme == "postgres" || u.Scheme == "postgresql")
+	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || u.Scheme == "firebird" || strings.EqualFold(db.Driver, CockroachDBDriver) && (u.Scheme == "cockroachdb" || u.Scheme == "postgres" || u.Scheme == "postgresql")
 	if !recognized {
 		return
 	}
@@ -181,6 +184,9 @@ func (db *Database) selectNativeURIFields(priority source) {
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, FirebirdDriver) && (flag != "" || db.Cluster != "") {
+		return ErrFirebirdConfig
+	}
 	if strings.EqualFold(db.Driver, CockroachDBDriver) && (flag != "" || db.Cluster != "") {
 		return ErrCockroachDBConfig
 	}
