@@ -490,6 +490,20 @@ The CLI equivalents are `gomigrate inspect-claim` and `gomigrate resume`.
 Both use the configured database and cluster. Their evidence comes from Keeper
 and the DDL queue, so the original migration directory can be offline.
 
+### Validate a ClickHouse Cloud catalog offline
+
+Use `gomigrate --driver clickhouse-cloud --dir ./migrations lint` to review
+versioned table DDL for the Shared Catalog. The MCP `lint` tool uses the
+same compiler. Both work without credentials. For example, a migration can
+contain `CREATE TABLE analytics.events (id UInt64) ENGINE = MergeTree ORDER BY id`.
+ClickHouse Cloud selects the shared table engine. The compiler rejects
+`ON CLUSTER`, conflicting database qualifiers and operations on the migration
+history table. Supply `database.name` to check every file against a particular
+database. The CLI `create` command scaffolds local files. The MCP
+`create_migration` tool checks authored SQL with the same compiler. Live
+planning, execution and recovery on ClickHouse Cloud remain pending.
+[ClickHouse Cloud compatibility](https://clickhouse.com/docs/whats-new/cloud-compatibility)
+
 ## SQLite driver selection
 
 `sqlite` and its `sqlite3` alias use the pure-Go driver in the CLI. A build

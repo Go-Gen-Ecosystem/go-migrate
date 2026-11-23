@@ -183,6 +183,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return g.openMongo(ctx, cfg, operation)
 	case config.ClickHouseDriver:
 		return g.openClickHouse(ctx, cfg, operation)
+	case config.ClickHouseCloudDriver:
+		return nil, clickHouseCloudUnavailable()
 	}
 	if operation == "bootstrap" || operation == "resume" || operation == "inspect-claim" {
 		return nil, fmt.Errorf("%s requires a supported native driver: %w", operation, migrate.ErrInvalidArgument)

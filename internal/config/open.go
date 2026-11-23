@@ -195,8 +195,11 @@ func resolveDialect(db Database) (*dialect.Dialect, error) {
 // MongoDBDriver identifies native MongoDB command catalogs in configuration.
 const MongoDBDriver = "mongodb"
 
-// ClickHouseDriver selects self-managed ClickHouse DDL inspection.
+// ClickHouseDriver selects the self-managed ClickHouse profile.
 const ClickHouseDriver = "clickhouse"
+
+// ClickHouseCloudDriver selects offline validation for Shared Catalog DDL.
+const ClickHouseCloudDriver = "clickhouse-cloud"
 
 func inferDriver(dsn string) string {
 	lower := strings.ToLower(dsn)

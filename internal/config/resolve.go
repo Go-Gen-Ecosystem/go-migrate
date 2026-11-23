@@ -70,7 +70,15 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	dsn, driver := databaseSettings(*db, o, explicit, lookup)
 	if dsn.source > driver.source {
 		// A higher-priority DSN is literal (an environment variable or flag).
-		driver.override(inferDriver(dsn.raw), dsn.source)
+		inferred := inferDriver(dsn.raw)
+		// Both ClickHouse profiles use the same URI scheme. A URI alone
+		// cannot switch a Cloud catalog to the self-managed execution path.
+		if inferred == ClickHouseDriver {
+			if profile, _ := driver.expand(lookup); strings.EqualFold(profile, ClickHouseCloudDriver) {
+				inferred = ClickHouseCloudDriver
+			}
+		}
+		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
 	if use == ForCreate {
@@ -93,7 +101,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 			return errCannotInferDriver
 		}
 		offline := Database{Driver: name}
-		if strings.EqualFold(name, ClickHouseDriver) {
+		if strings.EqualFold(name, ClickHouseDriver) || strings.EqualFold(name, ClickHouseCloudDriver) {
 			// The source grammar can also be checked without a configured
 			// database name. Never expand the connection URI for this check.
 			offline.Name, err = dsn.clickHouseLintDatabase(db.Name, lookup)
@@ -128,6 +136,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, ClickHouseCloudDriver) && (flag != "" || db.Cluster != "") {
+		return errors.New("the ClickHouse Cloud catalog does not accept a cluster selector")
+	}
 	if !strings.EqualFold(db.Driver, ClickHouseDriver) {
 		if flag != "" {
 			return errors.New("--cluster requires the ClickHouse driver")

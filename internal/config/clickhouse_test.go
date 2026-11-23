@@ -64,3 +64,44 @@ func TestOverridingClickHouseDSNDiscardsItsCluster(t *testing.T) {
 		}
 	}
 }
+
+func TestClickHouseCloudProfileSurvivesSameSchemeDSNOverrides(t *testing.T) {
+	for _, use := range []Use{ForConnection, ForDatabase, ForLint} {
+		for _, profile := range []string{ClickHouseCloudDriver, "${DEPLOY_PROFILE}"} {
+			db := Database{Driver: profile, DSN: "${UNSET_PASSWORD}"}
+			overrides := Overrides{DSN: "clickhouse://test/warehouse"}
+			if err := db.resolve(overrides, true, env(map[string]string{"DEPLOY_PROFILE": ClickHouseCloudDriver}), use); err != nil {
+				t.Fatal(err)
+			}
+			if db.Driver != ClickHouseCloudDriver || (use == ForLint && (db.Name != "warehouse" || db.DSN != "")) {
+				t.Fatalf("Cloud profile lost: use=%v driver=%q db=%q", use, db.Driver, db.Name)
+			}
+		}
+	}
+	db := Database{Driver: ClickHouseCloudDriver}
+	if err := db.resolve(Overrides{DSN: "postgres://test/warehouse"}, true, env(nil), ForDatabase); err != nil || db.Driver != "postgres" {
+		t.Fatalf("different engine override: %q, %v", db.Driver, err)
+	}
+}
+
+func TestClickHouseCloudLintRejectsClusterAndAvoidsCredentials(t *testing.T) {
+	lookup := func(key string) (string, bool) {
+		if key == "PASSWORD" || key == "HOST" {
+			t.Fatalf("offline Cloud lint read %s", key)
+		}
+		return "", false
+	}
+	for _, tc := range []struct{ configured, flag string }{{}, {configured: "prod"}, {flag: "prod"}} {
+		db := Database{Driver: ClickHouseCloudDriver, DSN: "clickhouse://u:${PASSWORD}@${HOST}/warehouse", Cluster: tc.configured}
+		err := db.resolve(Overrides{Cluster: tc.flag}, true, lookup, ForLint)
+		if tc.configured != "" || tc.flag != "" {
+			if err == nil {
+				t.Fatal("Cloud catalog silently accepted a cluster selector")
+			}
+			continue
+		}
+		if err != nil || db.Name != "warehouse" || db.DSN != "" {
+			t.Fatalf("offline Cloud selection: %q, %v", db.Name, err)
+		}
+	}
+}

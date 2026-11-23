@@ -36,6 +36,7 @@ func newLintCmd(g *globals) *cobra.Command {
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
+			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +
 			"Use -o github in GitHub Actions for inline PR annotations, or -o json for agents.\n" +
 			"Suppress a rule in a file with: -- +migrate Lint ignore=<rule>[,<rule>]\n" +
 			"Rules: " + strings.Join(migrate.LintRules(), ", "),
@@ -68,6 +69,10 @@ func newLintCmd(g *globals) *cobra.Command {
 					p.emit(newFindings(findings), func() { p.printf("MongoDB command catalog is valid (command validation only).\n") })
 				case isClickHouse(cfg.Database.Driver):
 					p.emit(newFindings(findings), func() { p.printf("ClickHouse distributed table DDL catalog is structurally valid.\n") })
+				case isClickHouseCloud(cfg.Database.Driver):
+					p.emit(newFindings(findings), func() {
+						p.printf("ClickHouse Cloud table DDL catalog is structurally valid (offline validation only).\n")
+					})
 				default:
 					p.findings(findings)
 				}
@@ -110,7 +115,7 @@ func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migr
 		_, err := g.mongoCatalog(ctx, cfg.Migrations)
 		return nil, err
 	}
-	if isClickHouse(cfg.Database.Driver) {
+	if isClickHouse(cfg.Database.Driver) || isClickHouseCloud(cfg.Database.Driver) {
 		return nil, g.validateClickHouseCatalog(ctx, cfg)
 	}
 	return migrate.Lint(cfg.Database.Driver, g.migrationSourceOptions(ctx, cfg.Migrations)...)

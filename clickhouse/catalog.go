@@ -24,15 +24,17 @@ var chLexical = script.Lexical{Backticks: true, HashComments: true, BackslashEsc
 // observable effects. Keep literals, expressions, SQL-level SETTINGS and
 // other engines out of this grammar until their recovery semantics are tested.
 const identifier = "(?:[A-Za-z_][A-Za-z0-9_]{0,127}|`[A-Za-z_][A-Za-z0-9_]{0,127}`)"
-const onClusterTable = "(?:(" + identifier + ")\\s*\\.\\s*)?(" + identifier + ")\\s+ON\\s+CLUSTER\\s+(" + identifier + ")"
+const tableTarget = "(?:(" + identifier + ")\\s*\\.\\s*)?(" + identifier + ")"
+const optionalClusterTable = tableTarget + "(?:\\s+ON\\s+CLUSTER\\s+(" + identifier + "))?"
 const scalarType = "(?:U?Int(?:8|16|32|64|128|256)|Float(?:32|64)|String|UUID|Bool|Date(?:32)?|DateTime|IPv[46])"
 const columnType = "(?:" + scalarType + "|Nullable\\(\\s*" + scalarType + "\\s*\\)|LowCardinality\\(\\s*String\\s*\\)|DateTime64\\(\\s*[0-9]\\s*\\))"
 const column = identifier + "\\s+" + columnType
 const orderKey = "(?:" + identifier + "|tuple\\(\\s*\\)|\\(\\s*" + identifier + "(?:\\s*,\\s*" + identifier + ")*\\s*\\))"
+const createDefinition = "(\\(\\s*" + column + "(?:\\s*,\\s*" + column + ")*\\s*\\)\\s+ENGINE\\s*=\\s*MergeTree(?:\\s*\\(\\s*\\))?\\s+ORDER\\s+BY\\s+" + orderKey + ")"
 
 var (
-	createTable = regexp.MustCompile("(?is)^CREATE\\s+TABLE\\s+" + onClusterTable + "\\s*(\\(\\s*" + column + "(?:\\s*,\\s*" + column + ")*\\s*\\)\\s+ENGINE\\s*=\\s*MergeTree(?:\\s*\\(\\s*\\))?\\s+ORDER\\s+BY\\s+" + orderKey + ")$")
-	dropTable   = regexp.MustCompile("(?is)^DROP\\s+TABLE\\s+" + onClusterTable + "(\\s+SYNC)?$")
+	createTable = regexp.MustCompile("(?is)^CREATE\\s+TABLE\\s+" + optionalClusterTable + "\\s*" + createDefinition + "$")
+	dropTable   = regexp.MustCompile("(?is)^DROP\\s+TABLE\\s+" + optionalClusterTable + "(\\s+SYNC)?$")
 )
 
 func loadCatalog(fsys fs.FS, database, cluster string) ([]migrationFile, error) {
@@ -49,18 +51,37 @@ func ValidateCatalog(fsys fs.FS, database, cluster string) error {
 	return err
 }
 
+// ValidateCloudCatalog checks a restricted native ClickHouse Cloud DDL catalog
+// without opening a connection. Statements omit ON CLUSTER and CREATE explicitly
+// uses MergeTree. An optional database selector must agree with every explicit
+// qualifier; otherwise qualified declarations establish one consistent scope.
+// Unqualified tables are accepted offline. This does not certify Cloud execution,
+// Shared Catalog propagation, SharedMergeTree behavior or migration coordination.
+func ValidateCloudCatalog(fsys fs.FS, database string) error {
+	_, err := loadCloudCatalog(fsys, database)
+	return err
+}
+
+func loadCloudCatalog(fsys fs.FS, database string) ([]migrationFile, error) {
+	return loadCatalogScope(fsys, ddlScope{database: database, infer: true, cloud: true})
+}
+
 type ddlScope struct {
 	database, cluster string
 	infer             bool
+	cloud             bool
 }
 
 func loadCatalogTarget(fsys fs.FS, database, cluster string, infer bool) ([]migrationFile, error) {
-	if fsys == nil || (!infer && (database == "" || cluster == "")) ||
-		(database != "" && (!clusterName.MatchString(database) || strings.EqualFold(database, "system") || strings.EqualFold(database, "information_schema"))) ||
-		(cluster != "" && !clusterName.MatchString(cluster)) {
+	return loadCatalogScope(fsys, ddlScope{database: database, cluster: cluster, infer: infer})
+}
+
+func loadCatalogScope(fsys fs.FS, target ddlScope) ([]migrationFile, error) {
+	if fsys == nil || (!target.infer && (target.database == "" || (!target.cloud && target.cluster == ""))) ||
+		(target.database != "" && (!clusterName.MatchString(target.database) || strings.EqualFold(target.database, "system") || strings.EqualFold(target.database, "information_schema"))) ||
+		(target.cluster != "" && !clusterName.MatchString(target.cluster)) {
 		return nil, migrate.ErrInvalidArgument
 	}
-	target := ddlScope{database: database, cluster: cluster, infer: infer}
 	set, err := source.LoadAll(fsys, chLexical)
 	if err != nil {
 		return nil, err
@@ -90,9 +111,13 @@ func loadCatalogTarget(fsys fs.FS, database, cluster string, infer bool) ([]migr
 }
 
 func (target *ddlScope) compile(section script.Section) (string, error) {
+	profile := "distributed"
+	if target.cloud {
+		profile = "Cloud"
+	}
 	statements := section.Statements(chLexical)
 	if len(statements) != 1 {
-		return "", fmt.Errorf("expected one distributed table DDL statement: %w", migrate.ErrInvalidArgument)
+		return "", fmt.Errorf("expected one %s table DDL statement: %w", profile, migrate.ErrInvalidArgument)
 	}
 	sql := strings.TrimSpace(script.Code(statements[0], chLexical))
 	verb, m := "CREATE", createTable.FindStringSubmatch(sql)
@@ -100,9 +125,12 @@ func (target *ddlScope) compile(section script.Section) (string, error) {
 		verb, m = "DROP", dropTable.FindStringSubmatch(sql)
 	}
 	if m == nil {
-		return "", fmt.Errorf("unsupported distributed table definition: %w", migrate.ErrInvalidArgument)
+		return "", fmt.Errorf("unsupported %s table definition: %w", profile, migrate.ErrInvalidArgument)
 	}
 	qualifier, table, destination := strings.Trim(m[1], "`"), strings.Trim(m[2], "`"), strings.Trim(m[3], "`")
+	if target.cloud == (destination != "") {
+		return "", fmt.Errorf("ON CLUSTER does not match the %s DDL profile: %w", profile, migrate.ErrInvalidArgument)
+	}
 	if target.infer {
 		if target.database == "" {
 			target.database = qualifier
@@ -120,7 +148,10 @@ func (target *ddlScope) compile(section script.Section) (string, error) {
 	if target.database != "" {
 		qualified = "`" + target.database + "`." + qualified
 	}
-	query := fmt.Sprintf("%s TABLE %s ON CLUSTER `%s`", verb, qualified, target.cluster)
+	query := fmt.Sprintf("%s TABLE %s", verb, qualified)
+	if destination != "" {
+		query += fmt.Sprintf(" ON CLUSTER `%s`", destination)
+	}
 	if tail := strings.TrimSpace(m[4]); tail != "" {
 		query += " " + tail
 	}
