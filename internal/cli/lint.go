@@ -28,11 +28,30 @@ var severityRank = map[string]int{"never": 0, "info": 1, "warning": 2, "error": 
 // githubLevel maps severities to GitHub Actions annotation commands.
 var githubLevel = map[string]string{"error": "error", "warning": "warning", "info": "notice"}
 
+type nativeLintProfile struct {
+	validate func(*globals, context.Context, config.Config) error
+	message  string
+}
+
+// One registration selects both the structural validator and its factual text.
+// SQL risk analysis continues through migrate.Lint for every other dialect.
+var nativeLintProfiles = map[string]nativeLintProfile{
+	config.MongoDBDriver: {validate: func(g *globals, ctx context.Context, cfg config.Config) error {
+		_, err := g.mongoCatalog(ctx, cfg.Migrations)
+		return err
+	}, message: "MongoDB command catalog is valid (command validation only)."},
+	config.ClickHouseDriver:      {validate: (*globals).validateClickHouseCatalog, message: "ClickHouse distributed table DDL catalog is structurally valid."},
+	config.ClickHouseCloudDriver: {validate: (*globals).validateClickHouseCatalog, message: "ClickHouse Cloud table DDL catalog is structurally valid (offline validation only)."},
+	config.Neo4jDriver:           {validate: (*globals).validateNeo4jCatalog, message: "Neo4j schema catalog is valid (offline structural validation only)."},
+	config.CassandraDriver:       {validate: (*globals).validateCassandraCatalog, message: "Cassandra CQL catalog is valid (offline structural validation only)."},
+	config.CockroachDBDriver:     {validate: (*globals).validateCockroachDBCatalog, message: "CockroachDB table SQL catalog is valid (offline structural validation only)."},
+}
+
 func newLintCmd(g *globals) *cobra.Command {
 	var failOn string
 	cmd := &cobra.Command{
 		Use:   "lint",
-		Short: "Analyze SQL risks or validate MongoDB, ClickHouse, Neo4j and Cassandra catalogs offline",
+		Short: "Analyze SQL risks or validate MongoDB, ClickHouse, Neo4j, Cassandra and CockroachDB catalogs offline",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
 			"For redshift it analyzes SQL offline only; database operations are unavailable.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
@@ -40,6 +59,7 @@ func newLintCmd(g *globals) *cobra.Command {
 			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +
 			"For neo4j it validates local native schema Cypher files only, without connecting or checking online schema state.\n" +
 			"For cassandra it validates local CQL without connecting. Review the next migration with up --sql.\n" +
+			"For cockroachdb it validates local paired table SQL only, without connecting or checking physical database state.\n" +
 			"Use -o github in GitHub Actions for inline PR annotations, or -o json for agents.\n" +
 			"Suppress a rule in a file with: -- +migrate Lint ignore=<rule>[,<rule>]\n" +
 			"Rules: " + strings.Join(migrate.LintRules(), ", "),
@@ -67,20 +87,9 @@ func newLintCmd(g *globals) *cobra.Command {
 				}
 				writeGitHub(p, dir, findings)
 			case "text", "json":
-				switch {
-				case isMongoDB(cfg.Database.Driver):
-					p.emit(newFindings(findings), func() { p.printf("MongoDB command catalog is valid (command validation only).\n") })
-				case isClickHouse(cfg.Database.Driver):
-					p.emit(newFindings(findings), func() { p.printf("ClickHouse distributed table DDL catalog is structurally valid.\n") })
-				case isClickHouseCloud(cfg.Database.Driver):
-					p.emit(newFindings(findings), func() {
-						p.printf("ClickHouse Cloud table DDL catalog is structurally valid (offline validation only).\n")
-					})
-				case isNeo4j(cfg.Database.Driver):
-					p.emit(newFindings(findings), func() { p.printf("Neo4j schema catalog is valid (offline structural validation only).\n") })
-				case isCassandra(cfg.Database.Driver):
-					p.emit(newFindings(findings), func() { p.printf("Cassandra CQL catalog is valid (offline structural validation only).\n") })
-				default:
+				if profile, ok := nativeLintProfiles[strings.ToLower(cfg.Database.Driver)]; ok {
+					p.emit(newFindings(findings), func() { p.printf("%s\n", profile.message) })
+				} else {
 					p.findings(findings)
 				}
 			default:
@@ -118,18 +127,8 @@ func ghProperty(s string) string {
 }
 
 func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migrate.Finding, error) {
-	if isCassandra(cfg.Database.Driver) {
-		return nil, g.validateCassandraCatalog(ctx, cfg)
-	}
-	if isNeo4j(cfg.Database.Driver) {
-		return nil, g.validateNeo4jCatalog(ctx, cfg)
-	}
-	if isMongoDB(cfg.Database.Driver) {
-		_, err := g.mongoCatalog(ctx, cfg.Migrations)
-		return nil, err
-	}
-	if isClickHouse(cfg.Database.Driver) || isClickHouseCloud(cfg.Database.Driver) {
-		return nil, g.validateClickHouseCatalog(ctx, cfg)
+	if profile, ok := nativeLintProfiles[strings.ToLower(cfg.Database.Driver)]; ok {
+		return nil, profile.validate(g, ctx, cfg)
 	}
 	return migrate.Lint(cfg.Database.Driver, g.migrationSourceOptions(ctx, cfg.Migrations)...)
 }

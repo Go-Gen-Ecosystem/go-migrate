@@ -64,9 +64,9 @@ func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use
 	if use == ForDatabase {
 		return nil
 	}
-	if use == ForLint && strings.EqualFold(cfg.Database.Driver, CassandraDriver) && o.BaselineOnMigrate != "" {
+	if use == ForLint && (strings.EqualFold(cfg.Database.Driver, CassandraDriver) || strings.EqualFold(cfg.Database.Driver, CockroachDBDriver)) && o.BaselineOnMigrate != "" {
 		// SQL lint does not apply execution baselines. Preserve this explicit
-		// selector for the CQL profile so native validation can reject it.
+		// selector for native profiles so validation can reject it.
 		cfg.Migrations.BaselineOnMigrate = o.BaselineOnMigrate
 	}
 	return cfg.Migrations.resolve(o, lookup, use)
@@ -79,14 +79,21 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		inferred := inferDriver(dsn.raw)
 		// Both ClickHouse profiles use the same URI scheme. A URI alone
 		// cannot switch a Cloud catalog to the self-managed execution path.
-		if inferred == ClickHouseDriver {
-			if profile, _ := driver.expand(lookup); strings.EqualFold(profile, ClickHouseCloudDriver) {
+		if inferred == ClickHouseDriver || inferred == "postgres" {
+			profile, _ := driver.expand(lookup)
+			if inferred == ClickHouseDriver && strings.EqualFold(profile, ClickHouseCloudDriver) {
 				inferred = ClickHouseCloudDriver
+			}
+			if inferred == "postgres" && strings.EqualFold(strings.TrimSpace(profile), CockroachDBDriver) {
+				inferred = CockroachDBDriver
 			}
 		}
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
+	if strings.EqualFold(strings.TrimSpace(name), CockroachDBDriver) {
+		name = CockroachDBDriver
+	}
 	if use == ForCreate {
 		// Creation needs only the file format. An absent driver preserves the
 		// SQL default. A literal URI scheme suffices without resolving a DSN.
@@ -107,7 +114,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 			return errCannotInferDriver
 		}
 		offline := Database{Driver: name}
-		if strings.EqualFold(name, CassandraDriver) {
+		if strings.EqualFold(name, CassandraDriver) || strings.EqualFold(name, CockroachDBDriver) {
 			offline.Cluster = db.Cluster
 		}
 		if strings.EqualFold(name, ClickHouseDriver) || strings.EqualFold(name, ClickHouseCloudDriver) {
@@ -139,7 +146,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if redshiftSelected(db.Driver, db.DSN) {
 		return ErrRedshiftOffline
 	}
-	if strings.EqualFold(db.Driver, Neo4jDriver) || strings.EqualFold(db.Driver, CassandraDriver) {
+	if strings.EqualFold(db.Driver, Neo4jDriver) || strings.EqualFold(db.Driver, CassandraDriver) || strings.EqualFold(db.Driver, CockroachDBDriver) {
 		db.selectNativeURIFields(dsn.source)
 	}
 	if err := db.resolveCluster(o.Cluster, lookup); err != nil {
@@ -158,7 +165,11 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 // bolt+unix uses its path for the socket, so database.name still applies.
 func (db *Database) selectNativeURIFields(priority source) {
 	u, err := url.Parse(db.DSN)
-	if err != nil || !isNeo4jScheme(u.Scheme) && !isCassandraScheme(u.Scheme) {
+	if err != nil {
+		return
+	}
+	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || strings.EqualFold(db.Driver, CockroachDBDriver) && (u.Scheme == "cockroachdb" || u.Scheme == "postgres" || u.Scheme == "postgresql")
+	if !recognized {
 		return
 	}
 	if u.User != nil {
@@ -170,6 +181,9 @@ func (db *Database) selectNativeURIFields(priority source) {
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, CockroachDBDriver) && (flag != "" || db.Cluster != "") {
+		return ErrCockroachDBConfig
+	}
 	if strings.EqualFold(db.Driver, CassandraDriver) && (flag != "" || db.Cluster != "") {
 		return errors.New("the Cassandra CQL catalog does not accept a cluster selector")
 	}

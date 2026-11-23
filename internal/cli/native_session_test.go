@@ -19,7 +19,7 @@ import (
 )
 
 func TestNativeSessionsSharePreviewSelectorsAndApprovedExecution(t *testing.T) {
-	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver} {
+	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver, config.CockroachDBDriver} {
 		t.Run(dialect, func(t *testing.T) {
 			fake := &nativeSessionFixture{}
 			s := &session{native: fake, dialect: dialect}
@@ -48,7 +48,7 @@ func TestNativeSessionsSharePreviewSelectorsAndApprovedExecution(t *testing.T) {
 }
 
 func TestNativeCLISQLPreviewAndRequiredApproval(t *testing.T) {
-	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver} {
+	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver, config.CockroachDBDriver} {
 		t.Run(dialect, func(t *testing.T) {
 			fake := &nativeSessionFixture{}
 			s := &session{native: fake, dialect: dialect}
@@ -70,7 +70,7 @@ func TestNativeCLISQLPreviewAndRequiredApproval(t *testing.T) {
 }
 
 func TestNativeMCPGrantConsumedBeforeOpeningBackend(t *testing.T) {
-	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver, config.Neo4jDriver, config.CassandraDriver} {
+	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver, config.Neo4jDriver, config.CassandraDriver, config.CockroachDBDriver} {
 		t.Run(dialect, func(t *testing.T) {
 			g := mcpGlobals(map[string]string{config.EnvDriver: dialect, config.EnvDSN: "invalid-private-connection"})
 			id := strings.Repeat("a", 64)

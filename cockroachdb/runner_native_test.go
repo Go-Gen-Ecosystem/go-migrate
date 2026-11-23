@@ -5,9 +5,7 @@ package cockroachdb_test
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -35,107 +33,15 @@ func runnerNativeQuote(name string) string {
 
 func runnerNativeOpen(t *testing.T) *runnerNativeFixture {
 	t.Helper()
-	db, _ := testfixture.Cockroach(t)
-	var entropy [16]byte
-	if _, err := rand.Read(entropy[:]); err != nil {
-		t.Fatal("generate runner fixture owner")
-	}
-	owner := hex.EncodeToString(entropy[:])
-	schema := "gm_crdb_runner_" + owner
-	f := &runnerNativeFixture{db: db, schema: schema}
-	t.Logf("project=go-migrate owner=%s run=%s resource=schema %s; termination=identity-checked teardown; unexpected objects retained", t.Name(), owner, schema)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	var existing int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname=$1", schema).Scan(&existing); err != nil || existing != 0 {
-		t.Fatal("runner fixture namespace is not proven absent")
-	}
-	var schemaID int64
-	created, marked := false, false
-	marker := runnerNativeQuote(schema) + `."fixture_owner"`
-	t.Cleanup(func() {
-		if !created {
-			return
-		}
-		clean, stop := context.WithTimeout(context.Background(), 30*time.Second)
-		defer stop()
-		var actual int64
-		if err := db.QueryRowContext(clean, "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname=$1", schema).Scan(&actual); err != nil || actual != schemaID {
-			t.Error("runner cleanup refuses changed schema identity")
-			return
-		}
-		if marked {
-			var value string
-			if err := db.QueryRowContext(clean, "SELECT owner FROM "+marker).Scan(&value); err != nil || value != owner {
-				t.Error("runner cleanup refuses changed ownership marker")
-				return
-			}
-		}
-		rows, err := db.QueryContext(clean, "SELECT table_name FROM information_schema.tables WHERE table_catalog=current_database() AND table_schema=$1 ORDER BY table_name", schema)
-		if err != nil {
-			t.Error("runner cleanup cannot enumerate owned namespace")
-			return
-		}
-		names := make([]string, 0, 3)
-		for rows.Next() {
-			var name string
-			if err := rows.Scan(&name); err != nil {
-				t.Error("runner cleanup cannot decode table inventory")
-				break
-			}
-			if name != "fixture_owner" && name != "gomigrate_control" && name != runnerNativeTable {
-				t.Error("runner cleanup refuses an unexpected table")
-			}
-			names = append(names, name)
-		}
-		inventoryErr := rows.Err()
-		closeErr := rows.Close()
-		if inventoryErr != nil || closeErr != nil {
-			t.Error("runner cleanup cannot verify complete table inventory")
-			return
-		}
-		for _, name := range names {
-			if name != "fixture_owner" && name != "gomigrate_control" && name != runnerNativeTable {
-				return
-			}
-		}
-		for _, name := range names {
-			if _, err := db.ExecContext(clean, "DROP TABLE "+runnerNativeQuote(schema)+"."+runnerNativeQuote(name)); err != nil {
-				t.Error("runner cleanup cannot drop an owned table")
-				return
-			}
-		}
-		if _, err := db.ExecContext(clean, "DROP SCHEMA "+runnerNativeQuote(schema)+" RESTRICT"); err != nil {
-			t.Error("runner cleanup retained unexpected schema objects")
-			return
-		}
-		if err := db.QueryRowContext(clean, "SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname=$1", schema).Scan(&existing); err != nil || existing != 0 {
-			t.Error("runner cleanup cannot confirm namespace absence")
-		}
-	})
-	if _, err := db.ExecContext(ctx, "CREATE SCHEMA "+runnerNativeQuote(schema)); err != nil {
-		t.Fatal("create owned runner schema")
-	}
-	created = true
-	if err := db.QueryRowContext(ctx, "SELECT oid FROM pg_catalog.pg_namespace WHERE nspname=$1", schema).Scan(&schemaID); err != nil {
-		t.Fatal("record owned runner schema physical identity")
-	}
-	if _, err := db.ExecContext(ctx, "CREATE TABLE "+marker+" (owner STRING PRIMARY KEY)"); err != nil {
-		t.Fatal("create runner fixture ownership marker")
-	}
-	if _, err := db.ExecContext(ctx, "INSERT INTO "+marker+" VALUES ($1)", owner); err != nil {
-		t.Fatal("persist runner fixture ownership marker")
-	}
-	marked = true
-	var err error
-	f.catalog, err = cockroachdb.ParseCatalog(fstest.MapFS{
+	shared := testfixture.CockroachSchema(t, "gm_crdb_runner_", runnerNativeTable)
+	catalog, err := cockroachdb.ParseCatalog(fstest.MapFS{
 		"1_events.up.sql":   {Data: []byte(`CREATE TABLE "RunnerEvents" (id INT8 PRIMARY KEY, "Title" STRING, active BOOL)`)},
 		"1_events.down.sql": {Data: []byte(`DROP TABLE "RunnerEvents"`)},
 	})
 	if err != nil {
 		t.Fatalf("parse native runner catalog: %v", err)
 	}
-	return f
+	return &runnerNativeFixture{db: shared.DB, schema: shared.Schema, catalog: catalog}
 }
 
 func (f *runnerNativeFixture) runner(t *testing.T, db *sql.DB, catalog *cockroachdb.Catalog) *cockroachdb.Runner {

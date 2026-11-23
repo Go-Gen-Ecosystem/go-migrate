@@ -65,6 +65,12 @@ func TestRunnerOnlyDispatchesTheReviewedStep(t *testing.T) {
 	if _, err := runner.Execute(ctx, migrate.Down, down.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := runner.Execute(ctx, migrate.Down, down.ID); !errors.Is(err, migrate.ErrPlanChanged) || !errors.Is(err, migrate.ErrNotEnoughApplied) {
+		t.Fatalf("replayed completed rollback = %v", err)
+	}
+	if _, err := runner.Plan(ctx, migrate.Down); !errors.Is(err, migrate.ErrNotEnoughApplied) || errors.Is(err, migrate.ErrPlanChanged) {
+		t.Fatalf("plain rollback preview on empty history = %v", err)
+	}
 	again, err := runner.Plan(ctx, migrate.Up)
 	if err != nil || again.Version != up.Version || again.ID == up.ID {
 		t.Fatalf("recreated initial state reused an approval: %+v, %v", again, err)

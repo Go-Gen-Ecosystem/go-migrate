@@ -11,6 +11,7 @@ import (
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/cassandra"
 	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
+	"github.com/go-gen-ecosystem/go-migrate/cockroachdb"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
@@ -58,6 +59,7 @@ var cliCodes = []struct {
 	{clickhouse.ErrRead, "clickhouse_metadata_unavailable"},
 	{errDirectiveNotAllowed, "directive_not_allowed"},
 	{config.ErrCassandraConfig, "invalid_argument"},
+	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
 	{errNoMigrationsDir, "no_migrations_dir"},
@@ -84,7 +86,7 @@ func errorCodes(err error) []string {
 		}
 		base = primary
 	}
-	// Cassandra can report both an execution outcome and the evidence that
+	// Native backends can report both an execution outcome and the evidence that
 	// kept it from completing. Clients need both to decide whether to recover.
 	for _, cause := range [...]struct {
 		err  error
@@ -93,6 +95,7 @@ func errorCodes(err error) []string {
 		{cassandra.ErrControlState, "cassandra_control_state"},
 		{cassandra.ErrTopology, "cassandra_topology_unavailable"},
 		{cassandra.ErrEvidence, "cassandra_schema_unverified"},
+		{cockroachdb.ErrControlState, "cockroachdb_control_state"},
 	} {
 		if errors.Is(err, cause.err) {
 			if len(base) == 1 && base[0] == "error" {
@@ -118,6 +121,7 @@ func errorCodes(err error) []string {
 		{mongodb.ErrCommandFailed, "mongodb_command_failed"},
 		{neo4j.ErrControlState, "neo4j_control_state"},
 		{neo4j.ErrDatabase, "neo4j_database_unavailable"},
+		{cockroachdb.ErrDatabase, "cockroachdb_database_unavailable"},
 	} {
 		if errors.Is(err, native.err) {
 			return []string{native.code}

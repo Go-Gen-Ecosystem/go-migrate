@@ -96,7 +96,7 @@ func parseCassandraConnection(db Database) (cassandraConnection, error) {
 		return c, errCassandraURI
 	}
 	host := u.Hostname()
-	if strings.HasSuffix(u.Host, ":") || strings.Count(u.Host, ":") > 1 && !strings.HasPrefix(u.Host, "[") || strings.HasPrefix(u.Host, "[") && net.ParseIP(host) == nil || !validCassandraHost(host) {
+	if strings.HasSuffix(u.Host, ":") || strings.Count(u.Host, ":") > 1 && !strings.HasPrefix(u.Host, "[") || strings.HasPrefix(u.Host, "[") && net.ParseIP(host) == nil || !validNativeTCPHost(host) {
 		return c, errCassandraURI
 	}
 	c.host, c.port, c.tls = host, 9042, u.Scheme == "cassandras"
@@ -135,7 +135,7 @@ func parseCassandraConnection(db Database) (cassandraConnection, error) {
 	return c, nil
 }
 
-func validCassandraHost(host string) bool {
+func validNativeTCPHost(host string) bool {
 	if ip := net.ParseIP(host); ip != nil {
 		return !ip.IsUnspecified() && !ip.IsMulticast()
 	}

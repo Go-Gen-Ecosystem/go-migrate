@@ -226,23 +226,8 @@ func selectStep(cat *Catalog, s storedState, dir migrate.Direction) (*catalogEnt
 	if s.Payload.Pending != nil {
 		return nil, pendingClaimError{}
 	}
-	for i, row := range s.Payload.Applied {
-		if !plannerObject(row.Object) {
-			return nil, ErrControlState
-		}
-		if i >= len(cat.entries) || source.Compare(cat.entries[i].metadata.Version, row.Version) > 0 {
-			return nil, migrate.ErrMissingMigration
-		}
-		entry := &cat.entries[i]
-		if entry.metadata.Version != row.Version {
-			return nil, migrate.ErrOutOfOrder
-		}
-		if entry.metadata.Checksum != row.Checksum {
-			return nil, migrate.ErrChecksumMismatch
-		}
-		if entry.up.Table != row.Table {
-			return nil, ErrControlState
-		}
+	if err := cat.verifyApplied(s.Payload.Applied); err != nil {
+		return nil, err
 	}
 	n := len(s.Payload.Applied)
 	if dir == migrate.Down {
@@ -262,6 +247,34 @@ func selectStep(cat *Catalog, s storedState, dir migrate.Direction) (*catalogEnt
 		return nil, ErrControlState
 	}
 	return &cat.entries[n], nil
+}
+
+func (c *Catalog) verifyApplied(rows []appliedRecord) error {
+	for i, row := range rows {
+		if !plannerObject(row.Object) {
+			return ErrControlState
+		}
+		if err := c.verifyEntry(i, row.Version, row.Checksum, row.Table); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Catalog) verifyEntry(i int, version, checksum, table string) error {
+	if i >= len(c.entries) || source.Compare(c.entries[i].metadata.Version, version) > 0 {
+		return migrate.ErrMissingMigration
+	}
+	entry := &c.entries[i]
+	switch {
+	case entry.metadata.Version != version:
+		return migrate.ErrOutOfOrder
+	case entry.metadata.Checksum != checksum:
+		return migrate.ErrChecksumMismatch
+	case entry.up.Table != table:
+		return ErrControlState
+	}
+	return nil
 }
 
 func buildPlan(entry *catalogEntry, s storedState, dir migrate.Direction, schema string, actual objectEvidence) (Plan, error) {

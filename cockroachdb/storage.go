@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cockroachname"
 )
 
 // The closed payload profile bounds 10,000 applied rows to <512 bytes each,
@@ -34,11 +35,7 @@ func (e storageDatabaseError) Unwrap() error    { return ErrDatabase }
 func (e storageDatabaseError) SQLState() string { return string(e) }
 
 func userSchema(schema string) bool {
-	if !statementIdentifier(schema) {
-		return false
-	}
-	lower := strings.ToLower(schema)
-	return lower != "system" && lower != "crdb_internal" && lower != "information_schema" && !strings.HasPrefix(lower, "pg_")
+	return cockroachname.ValidSchema(schema)
 }
 
 // transaction never retries its callback or commit. Even SET LOCAL is checked

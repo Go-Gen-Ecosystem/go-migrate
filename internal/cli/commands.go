@@ -61,6 +61,11 @@ func newInitCmd(g *globals) *cobra.Command {
 			switch {
 			case strings.EqualFold(driver, config.RedshiftDriver):
 				body = fmt.Sprintf("database:\n  driver: redshift\nmigrations:\n  dir: %s\n", strconv.Quote(dir))
+			case isCockroachDB(driver):
+				if !cmd.Flags().Changed("init-dsn") {
+					dsn = "cockroachdb://localhost:26257/app?gomigrate_schema=public&sslmode=verify-full"
+				}
+				body = fmt.Sprintf("database:\n  driver: cockroachdb\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
 			case isMongoDB(driver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "mongodb://localhost:27017/app"
@@ -89,6 +94,10 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			p := newPrinter(cmd, g)
 			p.emit(map[string]string{"config": path, "dir": dir}, func() {
+				if isCockroachDB(driver) {
+					p.printf("Created %s and %s/\nNext: configure your database, gomigrate_schema and TLS credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql.\n", path, dir)
+					return
+				}
 				if strings.EqualFold(driver, config.RedshiftDriver) {
 					p.printf("Created %s and %s/\nNext: author SQL migrations and run gomigrate lint (Redshift offline lint only).\n", path, dir)
 					return

@@ -48,15 +48,17 @@ func validateLocalNativeCatalog(ctx context.Context, dir string, validate func(f
 }
 
 type nativeProfile struct {
-	name       string
-	sqlPreview bool
+	name            string
+	sqlPreview      bool
+	previewLanguage string
 }
 
 var nativeProfiles = map[string]nativeProfile{
-	config.MongoDBDriver:    {name: "MongoDB"},
-	config.ClickHouseDriver: {name: "ClickHouse", sqlPreview: true},
-	config.Neo4jDriver:      {name: "Neo4j", sqlPreview: true},
-	config.CassandraDriver:  {name: "Cassandra", sqlPreview: true},
+	config.MongoDBDriver:     {name: "MongoDB"},
+	config.ClickHouseDriver:  {name: "ClickHouse", sqlPreview: true},
+	config.Neo4jDriver:       {name: "Neo4j", sqlPreview: true, previewLanguage: "Cypher"},
+	config.CassandraDriver:   {name: "Cassandra", sqlPreview: true, previewLanguage: "CQL"},
+	config.CockroachDBDriver: {name: "CockroachDB", sqlPreview: true, previewLanguage: "SQL"},
 }
 
 func nativeProfileFor(driver string) (nativeProfile, bool) {
@@ -65,6 +67,9 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
+	if isCockroachDB(driver) {
+		return cockroachDBCreateError()
+	}
 	if isCassandra(driver) {
 		return cassandraCreateError()
 	}

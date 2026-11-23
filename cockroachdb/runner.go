@@ -96,6 +96,9 @@ func (r *Runner) Execute(ctx context.Context, dir migrate.Direction, approvedID 
 		}
 		candidate, before, err := r.prepare(ctx, tx, st, dir)
 		if err != nil {
+			if errors.Is(err, migrate.ErrNotEnoughApplied) || errors.Is(err, migrate.ErrIrreversible) {
+				return errors.Join(migrate.ErrPlanChanged, err)
+			}
 			return err
 		}
 		if candidate.ID != approvedID {

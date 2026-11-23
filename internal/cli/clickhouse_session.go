@@ -215,8 +215,6 @@ func (s *clickHouseSession) close() error {
 	return nil
 }
 
-func isClickHouse(driver string) bool { return strings.EqualFold(driver, config.ClickHouseDriver) }
-
 func isClickHouseCloud(driver string) bool {
 	return strings.EqualFold(driver, config.ClickHouseCloudDriver)
 }

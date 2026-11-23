@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cockroachname"
 	"github.com/go-gen-ecosystem/go-migrate/internal/nativecatalog"
 	"github.com/go-gen-ecosystem/go-migrate/internal/script"
 )
@@ -224,15 +225,7 @@ func statementType(name string) bool {
 }
 
 func statementIdentifier(name string) bool {
-	if len(name) == 0 || len(name) > 63 {
-		return false
-	}
-	for i, c := range []byte(name) {
-		if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (i == 0 || c < '0' || c > '9') {
-			return false
-		}
-	}
-	return true
+	return cockroachname.ValidIdentifier(name)
 }
 
 func statementProtected(name string) bool {

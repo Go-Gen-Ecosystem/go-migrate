@@ -131,6 +131,13 @@ func (s *neo4jSession) resume(ctx context.Context) error {
 	return s.journal.Resume(ctx)
 }
 
+func (s *neo4jSession) cancelClaim(ctx context.Context, token string) error {
+	if s == nil || s.journal == nil || ctx == nil {
+		return migrate.ErrInvalidArgument
+	}
+	return s.journal.CancelClaim(ctx, token)
+}
+
 type neo4jStatementJSON struct {
 	Kind       neo4j.Kind `json:"kind"`
 	Name       string     `json:"name"`

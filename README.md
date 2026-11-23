@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned Cassandra tables through the CLI, Go API and MCP.
+The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra and CockroachDB through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -738,6 +738,30 @@ which action the database evidence permits. Use `Resume(ctx, token)` to
 publish a verified result or `CancelClaim(ctx, token)` to release an
 undispatched reservation. Neither action issues application DDL. If neither
 action is available, inspect the physical table and the outstanding claim.
+
+### Review a CockroachDB migration from the CLI or MCP
+
+Select the native driver with a `cockroachdb://` URI. Include the database
+in its path and the exact application schema in `gomigrate_schema`. For
+example, `cockroachdb://migrator@db.example.com:26257/inventory?sslmode=verify-full&gomigrate_schema=billing`
+selects the `billing` schema in `inventory`. Set `GOMIGRATE_DSN` to the
+connection URI. Keep credentials out of command arguments.
+
+```sh
+gomigrate lint --driver cockroachdb --dir migrations
+gomigrate bootstrap
+gomigrate --dir migrations --json up --sql
+gomigrate --dir migrations up --expect-plan "$REVIEWED_UP_PLAN_ID"
+gomigrate --dir migrations validate
+```
+
+`status` compares the catalog with the recorded history. `validate` also
+checks each applied table's physical identity and definition. For rollback,
+preview `down --sql` and pass its plan ID to `down --expect-plan`.
+The MCP server accepts execution for the plan granted by the operator at
+startup, for example `gomigrate mcp --approve-apply "$REVIEWED_UP_PLAN_ID"`.
+Operators can run `inspect-claim`, then `resume --token TOKEN` or
+`cancel-claim --token TOKEN` as permitted by the evidence.
 
 ## SQLite driver selection
 
