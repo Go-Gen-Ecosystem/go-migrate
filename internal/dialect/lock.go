@@ -190,18 +190,25 @@ func poll(ctx context.Context, once bool, try tryFunc) error {
 	}
 }
 
+const postgresLockQuery = `SELECT pg_catalog.pg_try_advisory_lock($1)
+  WHERE pg_catalog.version() NOT LIKE 'CockroachDB %'`
+
 // postgresLock uses a session-level advisory lock. PostgreSQL releases it if
-// the session dies.
+// the session dies. CockroachDB's compatibility function silently succeeds
+// without acquiring a lock, so the filter excludes it before invocation.
 func (*Dialect) postgresLock(ctx context.Context, conn *sql.Conn, table Table, once bool) (*Lock, error) {
 	id := advisoryID(LockKey(table))
 	return sessionLock(ctx, conn, once,
 		func(ctx context.Context) (bool, error) {
 			var ok bool
-			err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", id).Scan(&ok)
+			err := conn.QueryRowContext(ctx, postgresLockQuery, id).Scan(&ok)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, fmt.Errorf("%w: the PostgreSQL session lock is unavailable on this database platform", ErrUnsupported)
+			}
 			return ok, err
 		},
 		func(ctx context.Context) error {
-			_, err := conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", id)
+			_, err := conn.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_unlock($1)", id)
 			return err
 		})
 }

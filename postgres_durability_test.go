@@ -75,9 +75,22 @@ func TestPostgresNoTxCancellationDuringFinalization(t *testing.T) {
 	}
 }
 
+func TestPostgresRunnerRejectsCockroachSessionBeforeWriting(t *testing.T) {
+	f := &postgresProbeFixture{cockroach: true}
+	db := sql.OpenDB(f)
+	t.Cleanup(func() { _ = db.Close() })
+	m := newPostgresNoTx(t, db, "1_probe.sql", "-- +migrate Up notransaction\nSELECT 42;")
+	result, err := m.Up(t.Context())
+	if !errors.Is(err, ErrUnsupportedDialect) || len(result.Applied) != 0 || f.execCount != 0 {
+		t.Fatalf("Up = %+v, %v after %d Exec calls", result, err, f.execCount)
+	}
+}
+
 type postgresProbeFixture struct {
 	driver.Conn                     // No prepared statements or Go-managed transactions in these scripts.
 	inTx, marker, completed, ranSQL bool
+	cockroach                       bool
+	execCount                       int
 	value                           string
 	cancel, cancelDuringFinalize    context.CancelFunc
 }
@@ -91,7 +104,12 @@ func (f *postgresProbeFixture) QueryContext(_ context.Context, q string, args []
 	switch {
 	case q == "SELECT current_schema()":
 		value = "public"
-	case strings.HasPrefix(q, "SELECT pg_try_advisory_lock("):
+	case strings.Contains(q, "pg_try_advisory_lock("):
+		// CockroachDB's compatibility function returns true to every caller.
+		// A server-version predicate removes the row before the function runs.
+		if f.cockroach && strings.Contains(q, "pg_catalog.version() NOT LIKE 'CockroachDB %'") {
+			return &postgresValueRow{}, nil
+		}
 		value = true
 	case strings.HasPrefix(q, "SELECT COUNT(*) FROM information_schema.tables"):
 		value = int64(0)
@@ -117,8 +135,9 @@ func (f *postgresProbeFixture) QueryContext(_ context.Context, q string, args []
 }
 
 func (f *postgresProbeFixture) ExecContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
+	f.execCount++
 	switch {
-	case strings.HasPrefix(q, "CREATE TABLE IF NOT EXISTS "), strings.HasPrefix(q, "SELECT pg_advisory_unlock("):
+	case strings.HasPrefix(q, "CREATE TABLE IF NOT EXISTS "), strings.Contains(q, "pg_advisory_unlock("):
 	case strings.HasPrefix(q, "INSERT INTO "):
 		f.marker = true
 	case strings.HasPrefix(q, "UPDATE "):
