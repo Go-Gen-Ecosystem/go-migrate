@@ -270,6 +270,18 @@ reads each file from that commit. The authenticated Bitbucket API supplies the
 binding between a repository path and its contents. Git LFS files that require
 a redirect and repository links are rejected during loading.
 
+### Load SQL embedded by Go-Bindata
+
+Pass the functions from your generated Go package and the asset directory to
+`New`. The migrator reads only the SQL below that directory, including nested
+migrations and callbacks.
+
+```go
+m, err := migrate.New(db, "postgres",
+    migrate.WithGoBindata("migrations", assets.AssetNames, assets.Asset),
+)
+```
+
 ## Migration files
 
 | File | Meaning |
