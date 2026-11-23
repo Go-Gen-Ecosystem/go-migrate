@@ -282,6 +282,17 @@ m, err := migrate.New(db, "postgres",
 )
 ```
 
+### Load SQL embedded by pkger
+
+Include the migration directory when generating the application’s assets.
+Pass `pkger.Walk` and `pkger.Open` so the migrator can discover and read the
+SQL in that directory through the application's pkger implementation.
+
+```go
+pkger.Include("/migrations")
+m, err := migrate.New(db, "postgres", migrate.WithPkger("/migrations", pkger.Walk, pkger.Open))
+```
+
 ## Migration files
 
 | File | Meaning |
