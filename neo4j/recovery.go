@@ -16,7 +16,7 @@ import (
 // distinct cancellation witness and unchanged precondition are proved together.
 // A committed original successor must be recovered with Resume instead.
 func (r *Runner) CancelClaim(ctx context.Context, token string) error {
-	if err := r.valid(ctx); err != nil {
+	if err := r.validControl(ctx); err != nil {
 		return err
 	}
 	if !witnessToken.MatchString(token) {

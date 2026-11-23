@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB command catalogs on replica sets and versioned table DDL on self-managed ClickHouse with Keeper through the CLI, Go API and MCP.
+The development branch also supports MongoDB command catalogs on replica sets, versioned table DDL on self-managed ClickHouse with Keeper, and Neo4j node indexes and uniqueness constraints through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -528,11 +528,34 @@ The compiler checks named node range indexes and node property uniqueness
 constraints. Neither the CLI nor the MCP `lint` tool needs database
 credentials to check a catalog.
 
+### Apply a reviewed Cypher plan
+
+Set `GOMIGRATE_DSN` to a Neo4j or Bolt URI with an explicit database, such
+as `neo4j+s://graph.example.com/inventory`. Supply credentials through URI
+userinfo or the existing `database.user` and `database.password` settings.
+Alternatively, select the target with `database.name`. For `bolt+unix`,
+the URI path names the socket and `database.name` selects the database.
+
+```bash
+gomigrate bootstrap
+gomigrate --output json plan
+gomigrate up --sql
+gomigrate up --expect-plan "$REVIEWED_PLAN_ID"
+```
+
+`plan` selects the next migration. `up --sql` displays its canonical Cypher.
+For rollback, preview `down --sql` and use the ID of that rollback plan.
+MCP `apply` and `rollback` use the same plans and each requires a matching
+operator grant for execution. Operators can run `inspect-claim`, `resume`
+and `cancel-claim --token TOKEN` directly even if the catalog is unavailable.
+
 ### Execute a Neo4j schema migration in Go
 
 Pass an official Neo4j Go driver, an explicit database and an `fs.FS` to
 `neo4j.NewRunner`. The caller owns the driver. An operator calls
 `Initialize(ctx)` to provision the protected history and schema objects.
+`neo4j.NewJournal(driver, database)` provides bootstrap and recovery with
+the same driver when the migration files are unavailable.
 
 ```go
 runner, err := neo4j.NewRunner(driver, "neo4j", os.DirFS("migrations"))
@@ -576,8 +599,8 @@ events.
 
 Run independent schema administration in a separate window and reserve the
 `GoMigrateControl` label and `gomigrate_` schema names for the runner.
-Transactions without a caller deadline have a one-minute timeout. The runner stores the history in one node
-and rewrites its bounded snapshot on each transition. It reserves space for
+Transactions without a caller deadline have a one-minute timeout. The runner
+stores the history in one node and rewrites its bounded snapshot on each transition. It reserves space for
 completion before dispatch. The limit is 16 MiB or 100,000 events, whichever
 comes first. The native fixture covers Neo4j Community
 5.26 on one writer. [Neo4j transactions](https://neo4j.com/docs/go-manual/current/transactions/)

@@ -207,8 +207,7 @@ const Neo4jDriver = "neo4j"
 func inferDriver(dsn string) string {
 	lower := strings.ToLower(dsn)
 	if scheme, _, ok := strings.Cut(lower, "://"); ok {
-		switch scheme {
-		case "neo4j", "neo4j+s", "neo4j+ssc", "bolt", "bolt+s", "bolt+ssc":
+		if isNeo4jScheme(scheme) {
 			return Neo4jDriver
 		}
 	}

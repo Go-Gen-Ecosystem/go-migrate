@@ -16,11 +16,58 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/source"
+	bolt "github.com/neo4j/neo4j-go-driver/v6/neo4j"
 )
 
 // ErrControlState means the protected journal is absent, incompatible or corrupt.
 // Only explicit Initialize can bootstrap a fresh journal.
 var ErrControlState = errors.New("Neo4j migration control state is absent or inconsistent")
+
+// Journal provides catalog-independent bootstrap and recovery of the protected
+// control state. It never plans or dispatches application Cypher. The driver
+// remains caller-owned; construction validates configuration without dialing.
+type Journal struct {
+	control Runner
+}
+
+// NewJournal opens the control API without reading migration files or making a
+// database request. Every operation freshly verifies the physical database and
+// protected journal; recovery uses its recorded typed statement and witness.
+func NewJournal(driver bolt.Driver, database string) (*Journal, error) {
+	g, err := newGraph(driver, database)
+	if err != nil {
+		return nil, err
+	}
+	return &Journal{control: Runner{graph: g}}, nil
+}
+
+func (j *Journal) controller() *Runner {
+	if j == nil {
+		return nil
+	}
+	return &j.control
+}
+
+// Initialize explicitly bootstraps the same protected state used by Runner.
+func (j *Journal) Initialize(ctx context.Context) error {
+	return j.controller().Initialize(ctx)
+}
+
+// InspectClaim reads the unresolved claim and its exact schema evidence.
+func (j *Journal) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
+	return j.controller().InspectClaim(ctx)
+}
+
+// Resume finalizes a proved success or cancellation without replaying Cypher.
+func (j *Journal) Resume(ctx context.Context) error {
+	return j.controller().Resume(ctx)
+}
+
+// CancelClaim fences only the specifically named active claim. It never runs
+// its application statement or infers cancellation from missing evidence.
+func (j *Journal) CancelClaim(ctx context.Context, token string) error {
+	return j.controller().CancelClaim(ctx, token)
+}
 
 const (
 	controlConstraint = "gomigrate_control_key"
@@ -338,7 +385,7 @@ func cancellationBytes(completionBytes int, success, cancellation string) int {
 type claimError struct{ cause error }
 
 func (e claimError) Error() string {
-	return "Neo4j migration has an unresolved durable claim; inspect the witness and schema, then use Resume; do not replay the schema statement"
+	return "Neo4j migration has an unresolved claim. Inspect the witness and schema before choosing recovery or explicit claim cancellation"
 }
 
 func (e claimError) Unwrap() []error {

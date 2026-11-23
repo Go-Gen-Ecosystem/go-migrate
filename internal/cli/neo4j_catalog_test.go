@@ -114,29 +114,17 @@ func TestNeo4jRejectsUnusedOptionsAndSQLSources(t *testing.T) {
 	}
 }
 
-func TestNeo4jSessionsAndSQLScaffoldingUnavailable(t *testing.T) {
+func TestNeo4jSQLScaffoldingUnavailable(t *testing.T) {
 	neo4jCLICatalog(t)
 	before := mongoCatalogSnapshot(t)
-	for _, command := range [][]string{
-		{"up", "--dry-run"}, {"up", "--expect-plan", "reviewed"}, {"down", "--dry-run"},
-		{"status"}, {"validate"}, {"bootstrap"}, {"create", "invalid_sql"},
-	} {
-		args := append([]string{"--driver", "neo4j", "--dsn", "bolt://user:private-password@127.0.0.1:1", "-o", "json"}, command...)
-		out, code := runCLI(t, nil, args...)
-		if code != ExitError || decode(t, out).OK || !strings.Contains(out, "unavailable") || strings.Contains(out, "private-password") {
-			t.Fatalf("Neo4j unsupported command %v=%d %s", command, code, out)
-		}
+	args := []string{"--driver", "neo4j", "--dsn", "bolt://user:private-password@127.0.0.1:1/neo4j", "-o", "json", "create", "invalid_sql"}
+	if out, code := runCLI(t, nil, args...); code != ExitError || decode(t, out).OK || !strings.Contains(out, "scaffolding is unavailable") || strings.Contains(out, "private-password") {
+		t.Fatalf("Neo4j SQL scaffolding=%d %s", code, out)
 	}
-	cs := connectMCP(t, mcpGlobals(map[string]string{"GOMIGRATE_DRIVER": "neo4j", "GOMIGRATE_DSN": "bolt://127.0.0.1:1"}))
-	for _, tool := range []string{"plan", "status", "validate", "apply", "rollback", "create_migration"} {
-		args := map[string]any{}
-		if tool == "create_migration" {
-			args = map[string]any{"name": "invalid_sql", "up": cliNeo4jSchema}
-		}
-		env, failed := call(t, cs, tool, args)
-		if !failed || env.OK || env.Error == nil || !strings.Contains(env.Error.Message, "unavailable") {
-			t.Fatalf("Neo4j unsupported MCP %s=%+v", tool, env)
-		}
+	cs := connectMCP(t, mcpGlobals(map[string]string{"GOMIGRATE_DRIVER": "neo4j"}))
+	env, failed := call(t, cs, "create_migration", map[string]any{"name": "invalid_sql", "up": cliNeo4jSchema})
+	if !failed || env.OK || env.Error == nil || !strings.Contains(env.Error.Message, "scaffolding is unavailable") {
+		t.Fatalf("Neo4j MCP SQL scaffolding=%+v", env)
 	}
 	if !reflect.DeepEqual(before, mongoCatalogSnapshot(t)) {
 		t.Fatal("Neo4j refused operation changed catalog files")

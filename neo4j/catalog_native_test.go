@@ -24,6 +24,7 @@ import (
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/testfixture"
 	native "github.com/go-gen-ecosystem/go-migrate/neo4j"
 )
 
@@ -61,6 +62,19 @@ func nativeCatalogFixture(t *testing.T) nativeCatalogClient {
 	if ip == nil || !ip.IsLoopback() || u.Port() == "" {
 		t.Fatal("Neo4j catalog fixture refuses non-loopback destinations")
 	}
+	lockContext, lockCancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	release, err := testfixture.AcquireNeo4j(lockContext, configured)
+	lockCancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Register before all clients/schema cleanup so fixture ownership is held
+	// until every later cleanup has finished, including failure/cancellation.
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
 	address := u.Host
 	transport := &http.Transport{DialContext: func(ctx context.Context, network, destination string) (net.Conn, error) {
 		if destination != address {

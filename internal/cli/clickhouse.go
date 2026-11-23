@@ -4,7 +4,6 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -98,56 +97,4 @@ func clickHouseOptions(db config.Database) (*chdriver.Options, error) {
 	// Driver debug output must never replace or augment the CLI's JSON envelope.
 	opts.Logger = slog.New(slog.DiscardHandler)
 	return opts, nil
-}
-
-func newClickHouseClaimCmd(g *globals, resume bool) *cobra.Command {
-	name, help := "inspect-claim", "Show the outstanding ClickHouse migration and its per-host DDL evidence"
-	if resume {
-		name, help = "resume", "Record an outstanding ClickHouse migration when all original targets report success"
-	}
-	return &cobra.Command{
-		Use: name, Short: help, Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return g.withSession(cmd, func(ctx context.Context, s *session) error {
-				ch, ok := s.native.(*clickHouseSession)
-				if !ok {
-					return fmt.Errorf("%s requires the ClickHouse driver: %w", name, migrate.ErrInvalidArgument)
-				}
-				p := newPrinter(cmd, g)
-				if resume {
-					if err := ch.journal.Resume(ctx); err != nil {
-						return err
-					}
-					p.emit(map[string]bool{"dirty": false}, func() { p.printf("No unresolved ClickHouse claim.\n") })
-					return p.result(nil)
-				}
-				claim, err := ch.journal.InspectClaim(ctx)
-				if err != nil && claim == nil {
-					return err
-				}
-				data := struct {
-					Dirty bool                    `json:"dirty"`
-					Claim *clickhouse.ClaimStatus `json:"claim,omitempty"`
-				}{claim != nil, claim}
-				render := func() {
-					if claim == nil {
-						p.printf("No unresolved ClickHouse claim.\n")
-						return
-					}
-					p.printf("%s  %s  %s  %s\n", claim.Version, claim.Direction, claim.Token, claim.DDL.State)
-					for _, h := range claim.DDL.Hosts {
-						p.printf("  %s:%d  %s\n", h.Target.Host, h.Target.NativePort, h.Status)
-					}
-				}
-				if err != nil {
-					if !p.json {
-						render()
-					}
-					return p.result(withData(err, data))
-				}
-				p.emit(data, render)
-				return p.result(nil)
-			})
-		},
-	}
 }

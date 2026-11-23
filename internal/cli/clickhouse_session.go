@@ -108,10 +108,7 @@ func (g *globals) validateClickHouseCatalog(ctx context.Context, cfg config.Conf
 }
 
 func validateClickHouseRequest(req nativeRequest) error {
-	if req.Direction != migrate.Up && req.Direction != migrate.Down || req.Target != "" || req.Steps < 0 || req.Steps > 1 || req.Direction == migrate.Up && req.Steps != 0 {
-		return fmt.Errorf("ClickHouse executes one next version or one rollback step; target and multi-step selectors are unsupported: %w", migrate.ErrInvalidArgument)
-	}
-	return nil
+	return validateSingleStepRequest("ClickHouse", req)
 }
 
 func (s *clickHouseSession) plan(ctx context.Context, req nativeRequest) (planJSON, error) {
@@ -125,13 +122,7 @@ func (s *clickHouseSession) plan(ctx context.Context, req nativeRequest) (planJS
 	if err != nil {
 		return planJSON{}, err
 	}
-	out := planJSON{DryRun: true, Direction: plan.Direction.String(), PlanID: plan.ID, Migrations: []migrationJSON{}}
-	if plan.Version != "" {
-		row := describeClickHousePlan(plan)
-		row.Statements = []string{plan.SQL}
-		out.Migrations = append(out.Migrations, row)
-	}
-	return out, nil
+	return singleSchemaPlan(plan.ID, plan.Direction, describeClickHousePlan(plan), plan.SQL), nil
 }
 
 func (s *clickHouseSession) run(ctx context.Context, req nativeRequest, expectedID string) (runJSON, error) {
@@ -180,6 +171,38 @@ func (s *clickHouseSession) bootstrap(ctx context.Context) error {
 		return migrate.ErrInvalidArgument
 	}
 	return s.journal.Initialize(ctx)
+}
+
+func (s *clickHouseSession) resume(ctx context.Context) error {
+	if s == nil || s.journal == nil || ctx == nil {
+		return migrate.ErrInvalidArgument
+	}
+	return s.journal.Resume(ctx)
+}
+
+func (s *clickHouseSession) inspectClaim(ctx context.Context, p *printer) error {
+	if s == nil || s.journal == nil || ctx == nil || p == nil {
+		return migrate.ErrInvalidArgument
+	}
+	claim, err := s.journal.InspectClaim(ctx)
+	if err != nil && claim == nil {
+		return err
+	}
+	data := struct {
+		Dirty bool                    `json:"dirty"`
+		Claim *clickhouse.ClaimStatus `json:"claim,omitempty"`
+	}{claim != nil, claim}
+	render := func() {
+		if claim == nil {
+			p.printf("No unresolved ClickHouse claim.\n")
+			return
+		}
+		p.printf("%s  %s  %s  %s\n", claim.Version, claim.Direction, claim.Token, claim.DDL.State)
+		for _, h := range claim.DDL.Hosts {
+			p.printf("  %s:%d  %s\n", h.Target.Host, h.Target.NativePort, h.Status)
+		}
+	}
+	return emitNativeClaim(p, data, render, err)
 }
 
 func (s *clickHouseSession) close() error {

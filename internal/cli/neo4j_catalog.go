@@ -16,18 +16,13 @@ import (
 
 func isNeo4j(driver string) bool { return strings.EqualFold(driver, config.Neo4jDriver) }
 
-func neo4jUnavailable() error {
-	return fmt.Errorf("Neo4j database sessions are unavailable; use lint for offline schema catalog validation: %w", migrate.ErrInvalidArgument)
-}
-
 func neo4jCreateError() error {
 	return fmt.Errorf("Neo4j SQL scaffolding is unavailable; author versioned .up.cypher and optional .down.cypher files manually and validate with lint --driver neo4j: %w", migrate.ErrInvalidArgument)
 }
 
 func (g *globals) validateNeo4jCatalog(ctx context.Context, cfg config.Config) error {
-	m := cfg.Migrations
-	if g.hasSQLSourceOptions(m) || cfg.Database.Cluster != "" {
-		return fmt.Errorf("Neo4j schema validation requires local Cypher files without SQL source options, table overrides, lock settings, filters, baseline or cluster selectors: %w", migrate.ErrInvalidArgument)
+	if err := g.neo4jSourceOptions(cfg); err != nil {
+		return err
 	}
 	if ctx == nil {
 		return migrate.ErrInvalidArgument
@@ -35,5 +30,12 @@ func (g *globals) validateNeo4jCatalog(ctx context.Context, cfg config.Config) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return neo4j.ValidateCatalog(os.DirFS(m.Dir))
+	return neo4j.ValidateCatalog(os.DirFS(cfg.Migrations.Dir))
+}
+
+func (g *globals) neo4jSourceOptions(cfg config.Config) error {
+	if g.hasSQLSourceOptions(cfg.Migrations) || cfg.Database.Cluster != "" {
+		return fmt.Errorf("Neo4j schema validation requires local Cypher files without SQL source options, table overrides, lock settings, filters, baseline or cluster selectors: %w", migrate.ErrInvalidArgument)
+	}
+	return nil
 }

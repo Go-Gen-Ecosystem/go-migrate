@@ -58,6 +58,11 @@ func newInitCmd(g *globals) *cobra.Command {
 					dsn = "mongodb://localhost:27017/app"
 				}
 				body = mongoStarterConfig(dsn, dir)
+			case isNeo4j(driver):
+				if !cmd.Flags().Changed("init-dsn") {
+					dsn = "bolt://localhost:7687/neo4j"
+				}
+				body = fmt.Sprintf("database:\n  driver: neo4j\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
 			case strings.EqualFold(driver, config.ClickHouseDriver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "clickhouse://localhost:9000/default"
@@ -76,6 +81,10 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			p := newPrinter(cmd, g)
 			p.emit(map[string]string{"config": path, "dir": dir}, func() {
+				if isNeo4j(driver) {
+					p.printf("Created %s and %s/\nNext: author native *.up.cypher and optional *.down.cypher schema files, run gomigrate lint, then gomigrate bootstrap and gomigrate up --dry-run.\n", path, dir)
+					return
+				}
 				if isMongoDB(driver) {
 					p.printf("Created %s and %s/\nNext: add native *.up.json command files, run gomigrate lint, then gomigrate bootstrap.\n", path, dir)
 					return
@@ -284,7 +293,7 @@ func newUpCmd(g *globals) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&to, "to", "", "apply up to and including this version")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would be applied without changing anything")
-	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run that also prints the exact SQL of every migration")
+	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run with exact SQL (canonical Cypher for Neo4j)")
 	cmd.Flags().StringVar(&expectPlan, "expect-plan", "", "plan_id from an approved dry run; fail with plan_changed if the plan differs")
 	return cmd
 }
@@ -340,7 +349,7 @@ func newDownCmd(g *globals) *cobra.Command {
 	cmd.Flags().StringVar(&toTag, "to-tag", "", "roll back every migration applied after the one tagged with this name")
 	cmd.Flags().BoolVar(&all, "all", false, "roll back every migration")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would be rolled back without changing anything")
-	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run that also prints the exact SQL of every rollback")
+	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run with exact rollback SQL (canonical Cypher for Neo4j)")
 	cmd.Flags().StringVar(&expectPlan, "expect-plan", "", "plan_id from an approved dry run; fail with plan_changed if the plan differs")
 	return cmd
 }

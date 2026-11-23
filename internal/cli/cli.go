@@ -97,7 +97,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	g := &globals{stderr: stderr, getenv: getenv}
 	root := &cobra.Command{
 		Use:           "gomigrate",
-		Short:         "Versioned database migrations for six SQL engines and MongoDB replica sets",
+		Short:         "Versioned SQL and native database migrations",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -108,7 +108,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
@@ -124,7 +124,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 		newInitCmd(g), newCreateCmd(g), newUpCmd(g), newDownCmd(g), newRedoCmd(g),
 		newStatusCmd(g), newValidateCmd(g), newRepairCmd(g), newMarkAppliedCmd(g),
 		newBaselineCmd(g), newTagCmd(g), newLintCmd(g), newMCPCmd(g, version), newBootstrapCmd(g), newInspectDDLCmd(g),
-		newClickHouseClaimCmd(g, false), newClickHouseClaimCmd(g, true),
+		newNativeClaimCmd(g, false), newNativeClaimCmd(g, true), newCancelClaimCmd(g),
 	)
 	return root, g
 }
@@ -163,7 +163,7 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return nil, fmt.Errorf("invalid --output %q (text, json)", g.output)
 	}
 	use := config.ForConnection
-	if operation == "bootstrap" || operation == "resume" || operation == "inspect-claim" {
+	if nativeControlOperation(operation) {
 		use = config.ForDatabase
 	}
 	cfg, err := g.loadConfig(use)
@@ -172,7 +172,7 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 	}
 	if operation == "bootstrap" && isMongoDB(cfg.Database.Driver) {
 		// MongoDB bootstrap keeps its existing catalog and option validation.
-		// ClickHouse journal bootstrap and recovery require only database state.
+		// ClickHouse and Neo4j journal controls require only database state.
 		cfg, err = g.loadConfig(config.ForConnection)
 		if err != nil {
 			return nil, err
@@ -186,9 +186,9 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 	case config.ClickHouseCloudDriver:
 		return nil, clickHouseCloudUnavailable()
 	case config.Neo4jDriver:
-		return nil, neo4jUnavailable()
+		return g.openNeo4j(ctx, cfg, operation)
 	}
-	if operation == "bootstrap" || operation == "resume" || operation == "inspect-claim" {
+	if nativeControlOperation(operation) {
 		return nil, fmt.Errorf("%s requires a supported native driver: %w", operation, migrate.ErrInvalidArgument)
 	}
 	if !g.remoteSource() {

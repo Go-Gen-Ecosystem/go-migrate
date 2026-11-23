@@ -12,6 +12,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
+	"github.com/go-gen-ecosystem/go-migrate/neo4j"
 )
 
 // This file defines the machine-readable contract shared by `--output json`
@@ -71,7 +72,7 @@ func errorCodes(err error) []string {
 		}
 	}
 	base := migrate.ErrorCodes(err)
-	if errors.Is(err, mongodb.ErrNotCommitted) && errors.Is(err, migrate.ErrPlanChanged) && len(base) > 1 {
+	if errors.Is(err, migrate.ErrPlanChanged) && !errors.Is(err, migrate.ErrDirty) && !errors.Is(err, migrate.ErrCommitOutcomeUnknown) && len(base) > 1 {
 		primary := []string{"plan_changed"}
 		for _, code := range base {
 			if code != "plan_changed" {
@@ -95,6 +96,8 @@ func errorCodes(err error) []string {
 		{mongodb.ErrTimeout, "mongodb_timeout"},
 		{mongodb.ErrNetwork, "mongodb_network"},
 		{mongodb.ErrCommandFailed, "mongodb_command_failed"},
+		{neo4j.ErrControlState, "neo4j_control_state"},
+		{neo4j.ErrDatabase, "neo4j_database_unavailable"},
 	} {
 		if errors.Is(err, native.err) {
 			return []string{native.code}

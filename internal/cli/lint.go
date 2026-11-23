@@ -37,7 +37,7 @@ func newLintCmd(g *globals) *cobra.Command {
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
 			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +
-			"For neo4j it validates local native schema Cypher files only; database sessions are unavailable.\n" +
+			"For neo4j it validates local native schema Cypher files only, without connecting or checking online schema state.\n" +
 			"Use -o github in GitHub Actions for inline PR annotations, or -o json for agents.\n" +
 			"Suppress a rule in a file with: -- +migrate Lint ignore=<rule>[,<rule>]\n" +
 			"Rules: " + strings.Join(migrate.LintRules(), ", "),

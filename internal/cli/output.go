@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/internal/dialect"
 )
 
@@ -73,6 +74,9 @@ func (p *printer) planData(data planJSON, dialectName string) {
 			return
 		}
 		verb := map[string]string{"up": "apply", "down": "roll back"}[data.Direction]
+		if dialectName == config.Neo4jDriver {
+			p.printf("Native Neo4j Cypher preview:\n")
+		}
 		p.printf("Would %s %d migration(s):\n", verb, len(data.Migrations))
 		for _, mj := range data.Migrations {
 			note := ""

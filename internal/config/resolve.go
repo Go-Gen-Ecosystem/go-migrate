@@ -124,6 +124,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if db.Driver == "" {
 		db.Driver = inferDriver(db.DSN)
 	}
+	if strings.EqualFold(db.Driver, Neo4jDriver) {
+		db.selectNeo4jURIFields(dsn.source)
+	}
 	if err := db.resolveCluster(o.Cluster, lookup); err != nil {
 		return err
 	}
@@ -136,6 +139,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, Neo4jDriver) && (flag != "" || db.Cluster != "") {
+		return errors.New("Neo4j selects its deployment through the connection URI and does not accept a cluster selector")
+	}
 	if strings.EqualFold(db.Driver, ClickHouseCloudDriver) && (flag != "" || db.Cluster != "") {
 		return errors.New("the ClickHouse Cloud catalog does not accept a cluster selector")
 	}

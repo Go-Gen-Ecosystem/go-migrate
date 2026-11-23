@@ -43,6 +43,7 @@ type nativeProfile struct {
 var nativeProfiles = map[string]nativeProfile{
 	config.MongoDBDriver:    {name: "MongoDB"},
 	config.ClickHouseDriver: {name: "ClickHouse", sqlPreview: true},
+	config.Neo4jDriver:      {name: "Neo4j", sqlPreview: true},
 }
 
 func nativeProfileFor(driver string) (nativeProfile, bool) {
@@ -98,4 +99,29 @@ func nativeGrantError(err error) error {
 		return errors.Join(migrate.ErrPlanChanged, err)
 	}
 	return err
+}
+
+func nativeControlOperation(operation string) bool {
+	switch operation {
+	case "bootstrap", "inspect-claim", "resume", "cancel-claim":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateSingleStepRequest(name string, req nativeRequest) error {
+	if req.Direction != migrate.Up && req.Direction != migrate.Down || req.Target != "" || req.Steps < 0 || req.Steps > 1 || req.Direction == migrate.Up && req.Steps != 0 {
+		return fmt.Errorf("%s executes one next version or one rollback step; target and multi-step selectors are unsupported: %w", name, migrate.ErrInvalidArgument)
+	}
+	return nil
+}
+
+func singleSchemaPlan(id string, direction migrate.Direction, row migrationJSON, statement string) planJSON {
+	out := planJSON{DryRun: true, Direction: direction.String(), PlanID: id, Migrations: []migrationJSON{}}
+	if row.Version != "" {
+		row.Statements = []string{statement}
+		out.Migrations = append(out.Migrations, row)
+	}
+	return out
 }

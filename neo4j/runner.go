@@ -79,7 +79,17 @@ func bootstrapConstraintReady(ctx context.Context, tx graphTx) error {
 }
 
 func (r *Runner) valid(ctx context.Context) error {
-	if ctx == nil || r == nil || r.graph == nil || r.catalog == nil {
+	if err := r.validControl(ctx); err != nil {
+		return err
+	}
+	if r.catalog == nil {
+		return migrate.ErrInvalidArgument
+	}
+	return ctx.Err()
+}
+
+func (r *Runner) validControl(ctx context.Context) error {
+	if ctx == nil || r == nil || r.graph == nil {
 		return migrate.ErrInvalidArgument
 	}
 	return ctx.Err()
@@ -89,7 +99,7 @@ func (r *Runner) valid(ctx context.Context) error {
 // control identity and initial witness. It never recreates a consumed witness.
 // Concurrent initializers converge through the unique singleton key.
 func (r *Runner) Initialize(ctx context.Context) error {
-	if err := r.valid(ctx); err != nil {
+	if err := r.validControl(ctx); err != nil {
 		return err
 	}
 	scoped := *r
@@ -597,7 +607,7 @@ func claimEvidence(ctx context.Context, tx graphTx, identity string, event journ
 
 // InspectClaim observes evidence without changing control state or schema.
 func (r *Runner) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
-	if err := r.valid(ctx); err != nil {
+	if err := r.validControl(ctx); err != nil {
 		return nil, err
 	}
 	var status *ClaimStatus
@@ -681,7 +691,7 @@ func (r *Runner) finishClaim(ctx context.Context, identity string, event journal
 // Resume finalizes only a proved, already committed schema transition. It never
 // submits DDL, recreates a predecessor or releases an unproved claim.
 func (r *Runner) Resume(ctx context.Context) error {
-	if err := r.valid(ctx); err != nil {
+	if err := r.validControl(ctx); err != nil {
 		return err
 	}
 	var state controlState
