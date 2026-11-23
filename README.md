@@ -182,6 +182,29 @@ stops, even when the selected directory is small. For a private repository,
 use a fine-grained token with **Contents: read** on that repository. Set
 `GOMIGRATE_GITHUB_TOKEN` for the CLI or `GitHubSource.Token` for the library.
 
+### Load a release from Amazon S3
+
+Store a JSON manifest alongside the SQL objects in a private bucket. Each
+entry supplies a path relative to the manifest's directory, the byte length
+and the SHA-256 digest. For example, the v1.1.1 users migration has this entry:
+
+```json
+[{"path":"0001_create_users.sql","size":320,"sha256":"52409cedfba58e3c1bfd89c700dcd75d834e46e9a8a33fdf30fa5bc385878154"}]
+```
+
+Pin the SHA-256 of the **manifest bytes**, including its final newline if
+present, in your deployment configuration. The CLI accepts the bucket, object
+key and that digest as one argument:
+
+```sh
+gomigrate lint --driver postgres --s3-source "s3://my-release-bucket/releases/v1/manifest.json#${MANIFEST_SHA256}"
+```
+
+The AWS SDK uses the workload's region and credential chain. Grant
+`s3:GetObject` on the manifest and the referenced SQL objects. The loader
+fetches those keys directly and verifies every digest before building the
+catalog. In Go, use `WithS3Source(ctx, S3Source{Bucket: bucket, ManifestKey: key, ManifestSHA256: digest})`.
+
 ## Migration files
 
 | File | Meaning |
@@ -466,7 +489,7 @@ Global flags:
 | Purpose | Flags |
 |---|---|
 | Connection | `--config`, `--dsn`, `--driver` |
-| Migrations | `--dir`, `--github-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
+| Migrations | `--dir`, `--github-source`, `--s3-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
 | Output | `-o text\|json` |
 | Logging | `--log-level`, `--log-format` |
 

@@ -47,8 +47,9 @@ var errNoMigrationsDir = errors.New("migrations directory not found (run `gomigr
 // globals holds the persistent flags shared by every command.
 type globals struct {
 	configPath   string
-	githubSource *migrate.GitHubSource
+	source       *selectedSource
 	githubClient *http.Client
+	s3Client     migrate.S3ObjectReader
 	overrides    config.Overrides
 	logLevel     string
 	logFormat    string
@@ -91,7 +92,7 @@ func Run(ctx context.Context, version string, args []string, stdout, stderr io.W
 // need no global state.
 func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (string, bool)) (*cobra.Command, *globals) {
 	g := &globals{stderr: stderr, getenv: getenv}
-	var githubSpec string
+	var githubSpec, s3Spec string
 	root := &cobra.Command{
 		Use:           "gomigrate",
 		Short:         "Versioned SQL and Go migrations for PostgreSQL, MySQL, SQLite, SQL Server, Oracle and Db2",
@@ -100,16 +101,28 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 		SilenceErrors: true,
 	}
 	root.PersistentPreRunE = func(cmd *cobra.Command, _ []string) error {
-		if !root.PersistentFlags().Changed("github-source") {
-			return nil
+		selected := 0
+		for _, flag := range []string{"github-source", "s3-source", "dir"} {
+			if root.PersistentFlags().Changed(flag) {
+				selected++
+			}
 		}
-		src, err := g.parseGitHubSource(githubSpec)
-		if err != nil {
-			return err
+		if selected > 1 {
+			return fmt.Errorf("--github-source, --s3-source and --dir are mutually exclusive: %w", migrate.ErrInvalidArgument)
 		}
-		g.githubSource = src
-		if root.PersistentFlags().Changed("dir") {
-			return fmt.Errorf("--github-source and --dir are mutually exclusive: %w", migrate.ErrInvalidArgument)
+		if root.PersistentFlags().Changed("github-source") {
+			src, err := g.parseGitHubSource(githubSpec)
+			if err != nil {
+				return err
+			}
+			g.selectGitHubSource(*src)
+		}
+		if root.PersistentFlags().Changed("s3-source") {
+			src, err := g.parseS3Source(s3Spec)
+			if err != nil {
+				return err
+			}
+			g.selectS3Source(*src)
 		}
 		if cmd.Name() == "init" || cmd.Name() == "create" {
 			return g.requireWritableSource()
@@ -123,6 +136,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
 	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlserver | oracle | db2 (inferred from the DSN when omitted)")
 	pf.StringVar(&githubSpec, "github-source", "", "immutable GitHub SQL source OWNER/REPO@<full-40-hex-commit>[:directory]; token from GOMIGRATE_GITHUB_TOKEN")
+	pf.StringVar(&s3Spec, "s3-source", "", "immutable S3 SQL source s3://BUCKET/path/to/manifest.json#<64-hex-sha256>; credentials from the AWS credential chain")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
 	pf.StringSliceVar(&g.overrides.Contexts, "context", nil, "active contexts for Context-targeted migrations (repeatable)")
@@ -157,7 +171,7 @@ func (g *globals) loadConfig(use config.Use) (config.Config, error) {
 		path = config.DefaultPath
 	}
 	overrides := g.overrides
-	if g.githubSource != nil {
+	if g.remoteSource() {
 		// A local directory is irrelevant to a selected remote source, including its environment expansion.
 		overrides.Dir = "."
 	}
@@ -172,7 +186,7 @@ func (g *globals) open(ctx context.Context) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	if g.githubSource == nil {
+	if !g.remoteSource() {
 		if st, err := os.Stat(cfg.Migrations.Dir); err != nil || !st.IsDir() {
 			return nil, fmt.Errorf("%q: %w", cfg.Migrations.Dir, errNoMigrationsDir)
 		}
@@ -214,8 +228,8 @@ func (g *globals) migratorOptions(ctx context.Context, cfg config.Config, logger
 
 func (g *globals) migrationSourceOptions(ctx context.Context, mc config.Migrations) []migrate.Option {
 	opts := []migrate.Option{}
-	if g.githubSource != nil {
-		opts = append(opts, migrate.WithGitHubSource(ctx, *g.githubSource))
+	if g.source != nil {
+		opts = append(opts, g.source.option(ctx))
 	} else {
 		opts = append(opts, migrate.WithFS(os.DirFS(mc.Dir)))
 	}

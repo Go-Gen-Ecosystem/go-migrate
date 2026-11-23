@@ -136,7 +136,7 @@ func TestGitHubSourceLintAndMCP(t *testing.T) {
 		t.Fatalf("no-DSN GitHub lint = %v\n%s", err, out)
 	}
 	g := mcpGlobals(map[string]string{"GOMIGRATE_DRIVER": "sqlite", "GOMIGRATE_GITHUB_TOKEN": "fixture-token"})
-	g.githubSource = &migrate.GitHubSource{Owner: "acme", Repository: "catalog", Commit: cliGitHubCommit, Token: "fixture-token", Client: client}
+	g.selectGitHubSource(migrate.GitHubSource{Owner: "acme", Repository: "catalog", Commit: cliGitHubCommit, Token: "fixture-token", Client: client})
 	cs := connectMCP(t, g)
 	if env, failed := call(t, cs, "lint", nil); failed || !env.OK {
 		t.Fatalf("GitHub MCP lint = %+v", env)

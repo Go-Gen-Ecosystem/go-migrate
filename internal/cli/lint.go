@@ -56,8 +56,8 @@ func newLintCmd(g *globals) *cobra.Command {
 			case "github":
 				p.json = false
 				dir := cfg.Migrations.Dir
-				if g.githubSource != nil {
-					dir = g.githubSource.Dir
+				if g.source != nil {
+					dir = g.source.annotationBase
 				}
 				writeGitHub(p, dir, findings)
 			case "text", "json":

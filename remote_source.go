@@ -165,62 +165,69 @@ func (s RemoteSource) validate() (*url.URL, []remoteEntry, int, error) {
 	if base.RawPath != "" {
 		base.RawPath = strings.TrimSuffix(base.RawPath, "/") + "/"
 	}
-	maxBytes := s.MaxBytes
+	entries, concurrency, err := validateRemoteFiles(s.Files, s.MaxBytes, s.Concurrency)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return base, entries, concurrency, nil
+}
+
+// Share path, size, identity and ordering rules across verified object sources.
+func validateRemoteFiles(files []RemoteFile, maxBytes int64, concurrency int) ([]remoteEntry, int, error) {
 	if maxBytes == 0 {
 		maxBytes = remoteDefaultMaxBytes
 	}
 	if maxBytes < 0 {
-		return nil, nil, 0, errors.New("remote source: MaxBytes must not be negative")
+		return nil, 0, errors.New("remote source: MaxBytes must not be negative")
 	}
-	concurrency := s.Concurrency
 	if concurrency == 0 {
 		concurrency = 4
 	}
 	if concurrency < 0 || concurrency > remoteMaxConcurrency {
-		return nil, nil, 0, errors.New("remote source: Concurrency must be between 1 and 32, or zero for the default")
+		return nil, 0, errors.New("remote source: Concurrency must be between 1 and 32, or zero for the default")
 	}
-	if len(s.Files) > remoteMaxFiles {
-		return nil, nil, 0, errors.New("remote source: manifest exceeds 10000 files")
+	if len(files) > remoteMaxFiles {
+		return nil, 0, errors.New("remote source: manifest exceeds 10000 files")
 	}
-	entries := make([]remoteEntry, len(s.Files))
-	names := make(map[string]bool, len(s.Files))
+	entries := make([]remoteEntry, len(files))
+	names := make(map[string]bool, len(files))
 	var total int64
-	for i, file := range s.Files {
+	for i, file := range files {
 		if !fs.ValidPath(file.Path) || file.Path == "." || strings.ContainsAny(file.Path, "\\%?#:") ||
 			!strings.EqualFold(path.Ext(file.Path), ".sql") {
-			return nil, nil, 0, fmt.Errorf("remote source: manifest entry %d has an unsafe or non-SQL path", i)
+			return nil, 0, fmt.Errorf("remote source: manifest entry %d has an unsafe or non-SQL path", i)
 		}
 		for component := range strings.SplitSeq(file.Path, "/") {
 			if strings.HasPrefix(component, ".") || strings.ContainsAny(component, "\x00\r\n") {
-				return nil, nil, 0, fmt.Errorf("remote source: manifest entry %d has a hidden or unsafe path component", i)
+				return nil, 0, fmt.Errorf("remote source: manifest entry %d has a hidden or unsafe path component", i)
 			}
 		}
 		if names[file.Path] {
-			return nil, nil, 0, fmt.Errorf("remote source: duplicate manifest path %q", file.Path)
+			return nil, 0, fmt.Errorf("remote source: duplicate manifest path %q", file.Path)
 		}
 		names[file.Path] = true
 		// Subtract before adding: an adversarial int64 size cannot wrap total.
 		if file.Size < 0 || file.Size > maxBytes-total || uint64(file.Size) > uint64(^uint(0)>>1) {
-			return nil, nil, 0, fmt.Errorf("remote source: manifest entry %d exceeds the byte limit or has an invalid size", i)
+			return nil, 0, fmt.Errorf("remote source: manifest entry %d exceeds the byte limit or has an invalid size", i)
 		}
 		total += file.Size
 		if len(file.SHA256) != sha256.Size*2 {
-			return nil, nil, 0, fmt.Errorf("remote source: manifest entry %d needs a SHA-256 hexadecimal digest", i)
+			return nil, 0, fmt.Errorf("remote source: manifest entry %d needs a SHA-256 hexadecimal digest", i)
 		}
 		if _, err := hex.Decode(entries[i].hash[:], []byte(file.SHA256)); err != nil {
-			return nil, nil, 0, fmt.Errorf("remote source: manifest entry %d has a non-hexadecimal SHA-256 digest", i)
+			return nil, 0, fmt.Errorf("remote source: manifest entry %d has a non-hexadecimal SHA-256 digest", i)
 		}
 		entries[i].file = file
 	}
 	for _, entry := range entries {
 		for parent := path.Dir(entry.file.Path); parent != "."; parent = path.Dir(parent) {
 			if names[parent] {
-				return nil, nil, 0, fmt.Errorf("remote source: file/directory collision at %q", parent)
+				return nil, 0, fmt.Errorf("remote source: file/directory collision at %q", parent)
 			}
 		}
 	}
 	sort.Slice(entries, func(i, j int) bool { return remotePathLess(entries[i].file.Path, entries[j].file.Path) })
-	return base, entries, min(concurrency, len(entries)), nil
+	return entries, min(concurrency, len(entries)), nil
 }
 
 // Compare components, not whole paths: fs.WalkDir visits a.sql/1.sql before
@@ -273,15 +280,19 @@ func downloadRemote(ctx context.Context, client *http.Client, base *url.URL, ent
 // Check both the declared length and the end of the stream, including when
 // a chunked response carries no Content-Length. The caller verifies the digest.
 func readExactPayload(ctx context.Context, resp *http.Response, size int64, origin, metadata string) ([]byte, error) {
-	if resp.ContentLength >= 0 && resp.ContentLength != size {
+	return readExactBody(ctx, resp.Body, resp.ContentLength, size, origin, metadata)
+}
+
+func readExactBody(ctx context.Context, body io.Reader, contentLength, size int64, origin, metadata string) ([]byte, error) {
+	if contentLength >= 0 && contentLength != size {
 		return nil, fmt.Errorf("%s: response length does not match %s", origin, metadata)
 	}
-	data, err := readRemoteBody(resp.Body, size)
+	data, err := readRemoteBody(body, size)
 	if err != nil {
 		return nil, sourceReadError(ctx, err, origin)
 	}
 	var extra [1]byte
-	n, err := io.ReadFull(resp.Body, extra[:])
+	n, err := io.ReadFull(body, extra[:])
 	if n != 0 {
 		return nil, fmt.Errorf("%s: response exceeds %s size", origin, metadata)
 	}
