@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/cassandra"
 	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 )
@@ -68,8 +69,8 @@ func TestNativeCLISQLPreviewAndRequiredApproval(t *testing.T) {
 	}
 }
 
-func TestNativeMCPGrantConsumedBeforeOpeningEitherBackend(t *testing.T) {
-	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver} {
+func TestNativeMCPGrantConsumedBeforeOpeningBackend(t *testing.T) {
+	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver, config.Neo4jDriver, config.CassandraDriver} {
 		t.Run(dialect, func(t *testing.T) {
 			g := mcpGlobals(map[string]string{config.EnvDriver: dialect, config.EnvDSN: "invalid-private-connection"})
 			id := strings.Repeat("a", 64)
@@ -95,7 +96,7 @@ func TestNativeMCPGrantConsumedBeforeOpeningEitherBackend(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, tool := range listed.Tools {
-				if tool.Name == "bootstrap" || tool.Name == "resume" || tool.Name == "inspect-claim" {
+				if nativeControlOperation(tool.Name) {
 					t.Fatalf("operator-only method exposed to agent: %s", tool.Name)
 				}
 			}
@@ -134,6 +135,8 @@ func TestNativeUncertainExecutionCodesSurviveBackendDiagnostics(t *testing.T) {
 		{"topology failure after claim", errors.Join(migrate.ErrDirty, clickhouse.ErrTopology), []string{"dirty", "clickhouse_topology_unavailable"}},
 		{"uncertain journal and read", errors.Join(migrate.ErrDirty, clickhouse.ErrJournalWriteUnknown, clickhouse.ErrRead), []string{"dirty", "clickhouse_journal_write_unknown", "clickhouse_metadata_unavailable"}},
 		{"uncertain journal alone", clickhouse.ErrJournalWriteUnknown, []string{"clickhouse_journal_write_unknown"}},
+		{"Cassandra ongoing claim", errors.Join(migrate.ErrDirty, cassandra.ErrEvidence), []string{"dirty", "cassandra_schema_unverified"}},
+		{"Cassandra uncertain dispatch", errors.Join(migrate.ErrCommitOutcomeUnknown, migrate.ErrDirty, cassandra.ErrTopology), []string{"commit_outcome_unknown", "dirty", "cassandra_topology_unavailable"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := nativeRunData(runJSON{Direction: "up", Applied: []migrationJSON{}}, tc.err)
@@ -160,6 +163,9 @@ func TestNativeUncertainExecutionCodesSurviveBackendDiagnostics(t *testing.T) {
 	}{
 		{clickhouse.ErrRead, []string{"clickhouse_metadata_unavailable"}},
 		{clickhouse.ErrTopology, []string{"clickhouse_topology_unavailable"}},
+		{cassandra.ErrTopology, []string{"cassandra_topology_unavailable"}},
+		{config.ErrCassandraConfig, []string{"invalid_argument"}},
+		{errors.Join(migrate.ErrPlanChanged, migrate.ErrApprovalTarget, cassandra.ErrControlState, cassandra.ErrEvidence), []string{"plan_changed", "approval_target_unavailable", "cassandra_control_state", "cassandra_schema_unverified"}},
 		{errors.Join(migrate.ErrDirty, errLintBlocked), []string{"lint_blocked"}},
 		{errors.Join(migrate.ErrDirty, migrate.ErrInvalidArgument), []string{"dirty", "invalid_argument"}},
 		{migrate.ErrCommitOutcomeUnknown, []string{"commit_outcome_unknown"}},

@@ -113,13 +113,11 @@ func TestCassandraRejectsUnusedOptionsAndSQLContamination(t *testing.T) {
 	}
 }
 
-func TestCassandraSessionsAndScaffoldingUnavailableWithoutWrites(t *testing.T) {
+func TestCassandraScaffoldingUnavailableWithoutWrites(t *testing.T) {
 	cassandraCLICatalog(t)
 	before := mongoCatalogSnapshot(t)
 	for _, command := range [][]string{
-		{"up", "--dry-run"}, {"up", "--expect-plan", "reviewed"}, {"down", "--dry-run"},
-		{"status"}, {"validate"}, {"bootstrap"}, {"inspect-claim"}, {"resume"},
-		{"cancel-claim", "--token", strings.Repeat("a", 32)}, {"create", "invalid_sql"},
+		{"create", "invalid_sql"},
 		{"init", "--init-driver", "cassandra"},
 	} {
 		args := append([]string{"--driver", "cassandra", "-o", "json"}, command...)
@@ -129,11 +127,8 @@ func TestCassandraSessionsAndScaffoldingUnavailableWithoutWrites(t *testing.T) {
 		}
 	}
 	cs := connectMCP(t, mcpGlobals(map[string]string{"GOMIGRATE_DRIVER": "cassandra"}))
-	for _, tool := range []string{"plan", "status", "validate", "apply", "rollback", "create_migration"} {
-		args := map[string]any{}
-		if tool == "create_migration" {
-			args = map[string]any{"name": "invalid_sql", "up": cliCassandraTable}
-		}
+	for _, tool := range []string{"create_migration"} {
+		args := map[string]any{"name": "invalid_sql", "up": cliCassandraTable}
 		env, failed := call(t, cs, tool, args)
 		if !failed || env.OK || env.Error == nil || !strings.Contains(env.Error.Message, "unavailable") {
 			t.Fatalf("Cassandra MCP online/scaffold %s=%+v", tool, env)

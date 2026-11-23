@@ -77,6 +77,9 @@ func (p *printer) planData(data planJSON, dialectName string) {
 		if dialectName == config.Neo4jDriver {
 			p.printf("Native Neo4j Cypher preview:\n")
 		}
+		if dialectName == config.CassandraDriver {
+			p.printf("Native Cassandra CQL preview:\n")
+		}
 		p.printf("Would %s %d migration(s):\n", verb, len(data.Migrations))
 		for _, mj := range data.Migrations {
 			note := ""

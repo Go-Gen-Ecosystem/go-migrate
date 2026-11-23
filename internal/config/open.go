@@ -204,7 +204,7 @@ const ClickHouseCloudDriver = "clickhouse-cloud"
 // Neo4jDriver selects a native Cypher migration catalog.
 const Neo4jDriver = "neo4j"
 
-// CassandraDriver selects offline validation of native CQL catalogs.
+// CassandraDriver selects native Cassandra CQL catalogs and connections.
 const CassandraDriver = "cassandra"
 
 func inferDriver(dsn string) string {
@@ -215,7 +215,7 @@ func inferDriver(dsn string) string {
 		}
 	}
 	switch {
-	case strings.HasPrefix(lower, "cassandra://"):
+	case strings.HasPrefix(lower, "cassandra://"), strings.HasPrefix(lower, "cassandras://"):
 		return CassandraDriver
 	case strings.HasPrefix(lower, "clickhouse://"):
 		return ClickHouseDriver

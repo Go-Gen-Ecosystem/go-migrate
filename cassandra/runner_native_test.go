@@ -5,8 +5,6 @@ package cassandra_test
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net"
 	"os"
@@ -22,6 +20,7 @@ import (
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	native "github.com/go-gen-ecosystem/go-migrate/cassandra"
+	"github.com/go-gen-ecosystem/go-migrate/internal/testfixture"
 )
 
 const runnerCQLTable = "RunnerEvents"
@@ -34,14 +33,14 @@ type runnerCQLFixture struct {
 
 func runnerCQLSetup(t *testing.T) runnerCQLFixture {
 	t.Helper()
-	addresses, err := localCQLAddresses(os.Getenv("GOMIGRATE_TEST_CASSANDRA_HOSTS"), os.Getenv("GOMIGRATE_TEST_CASSANDRA_DISPOSABLE"))
+	addresses, err := testfixture.CassandraAddresses(os.Getenv("GOMIGRATE_TEST_CASSANDRA_HOSTS"), os.Getenv("GOMIGRATE_TEST_CASSANDRA_DISPOSABLE"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if addresses == nil {
 		t.Skip("owned two-node Cassandra fixture not configured")
 	}
-	f := runnerCQLFixture{addresses: addresses, nodes: []*gocql.Session{nativeCQLSession(t, addresses[0], ""), nativeCQLSession(t, addresses[1], "")}}
+	f := runnerCQLFixture{addresses: addresses, nodes: []*gocql.Session{testfixture.CassandraNode(t, addresses[0], ""), testfixture.CassandraNode(t, addresses[1], "")}}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	for i, node := range f.nodes {
@@ -75,53 +74,7 @@ func (f runnerCQLFixture) keyspace(t *testing.T) string {
 
 func (f runnerCQLFixture) keyspaceRF(t *testing.T, replicas int) string {
 	t.Helper()
-	if replicas != 1 && replicas != 2 {
-		t.Fatal("owned two-node keyspace requires RF1 or RF2")
-	}
-	var entropy [16]byte
-	if _, err := rand.Read(entropy[:]); err != nil {
-		t.Fatal(err)
-	}
-	owner := hex.EncodeToString(entropy[:])
-	keyspace := "gm_cql_runner_" + owner
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	for _, node := range f.nodes {
-		var name string
-		if err := node.Query("SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?", keyspace).ScanContext(ctx, &name); !errors.Is(err, gocql.ErrNotFound) {
-			t.Fatal("random runner namespace is not proven absent")
-		}
-	}
-	t.Logf("project=go-migrate owner=%s run=%s resources=keyspace:%s RF%d/NTS, fixture_owner/gomigrate_history/%s; nodes=%v; cleanup=verified exact owned keyspace after clients close", t.Name(), owner, keyspace, replicas, runnerCQLTable, f.ids)
-	created := false
-	var ownerID gocql.UUID
-	t.Cleanup(func() {
-		cleanupNativeCQL(t, f.nodes, f.ids, keyspace, owner, "fixture_owner", runnerCQLTable, created, ownerID, "gomigrate_history")
-	})
-	if err := f.nodes[0].Query(`CREATE KEYSPACE "` + keyspace + `" WITH replication={'class':'NetworkTopologyStrategy','datacenter1':` + strconv.Itoa(replicas) + `} AND durable_writes=true`).ExecContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	created = true
-	if err := f.nodes[0].Query(`CREATE TABLE "` + keyspace + `"."fixture_owner" (id int PRIMARY KEY) WITH comment='` + owner + `'`).ExecContext(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
-		for _, node := range f.nodes {
-			var id gocql.UUID
-			var comment string
-			if err := node.Query("SELECT id,comment FROM system_schema.tables WHERE keyspace_name=? AND table_name='fixture_owner'", keyspace).ScanContext(attempt, &id, &comment); err != nil {
-				return err
-			}
-			if comment != owner || id == (gocql.UUID{}) || ownerID != (gocql.UUID{}) && ownerID != id {
-				return errors.New("runner keyspace ownership differs across nodes")
-			}
-			ownerID = id
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return keyspace
+	return testfixture.CassandraKeyspace(t, f.nodes, f.ids, "gm_cql_runner_", replicas, runnerCQLTable, "gomigrate_history")
 }
 
 func runnerCQLSession(t *testing.T, f runnerCQLFixture, keyspace string, routes *nativeCQLRoutes) *gocql.Session {
@@ -204,7 +157,7 @@ func (f runnerCQLFixture) inspectReady(t *testing.T, ctx context.Context, journa
 	}
 	// Losing the DDL response bypasses the driver's normal agreement wait.
 	// Retry only the operator's read after observing actual gossip convergence.
-	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
+	if err := testfixture.WaitCassandra(ctx, func(attempt context.Context) error {
 		sample, err := f.schemas(attempt)
 		if err != nil {
 			return err
@@ -260,7 +213,7 @@ func (f runnerCQLFixture) table(t *testing.T, keyspace string, want bool) gocql.
 	defer cancel()
 	var actual gocql.UUID
 	expected := map[string]nativeCQLColumn{"Tenant": {Kind: "partition_key", Position: 0, Type: "uuid", Order: "none"}, "Bucket": {Kind: "partition_key", Position: 1, Type: "int", Order: "none"}, "EventTime": {Kind: "clustering", Position: 0, Type: "timestamp", Order: "asc"}, "Sequence": {Kind: "clustering", Position: 1, Type: "bigint", Order: "asc"}, "Payload": {Kind: "regular", Position: -1, Type: "text", Order: "none"}}
-	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
+	if err := testfixture.WaitCassandra(ctx, func(attempt context.Context) error {
 		var schemas [2]gocql.UUID
 		for i, node := range f.nodes {
 			host, schema, err := nativeCQLIdentity(attempt, node)
@@ -559,7 +512,7 @@ func TestCassandraRunnerNativeRejectsReplacedTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer := nativeCQLSession(t, f.addresses[0], keyspace)
+	writer := testfixture.CassandraNode(t, f.addresses[0], keyspace)
 	if err := writer.Query(stmt.CQL).ExecContext(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -588,7 +541,7 @@ func TestCassandraRunnerNativeRejectsMissingClientPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := runnerCQLPlan(t, r, migrate.Up)
-	filtered := runnerCQLOpen(t, nativeCQLSession(t, f.addresses[0], keyspace), keyspace, catalog)
+	filtered := runnerCQLOpen(t, testfixture.CassandraNode(t, f.addresses[0], keyspace), keyspace, catalog)
 	if _, err := filtered.Plan(ctx, migrate.Up); err == nil {
 		t.Fatal("filtered one-node session certified complete real cluster")
 	}

@@ -8,13 +8,8 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"net"
 	"os"
 	"reflect"
-	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -22,83 +17,21 @@ import (
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/cassandra"
+	"github.com/go-gen-ecosystem/go-migrate/internal/testfixture"
 )
-
-func localCQLAddresses(raw, disposable string) ([]string, error) {
-	if raw == "" {
-		return nil, nil
-	}
-	if disposable != "1" {
-		return nil, errors.New("native CQL tests require an explicitly disposable fixture")
-	}
-	parts := strings.Split(raw, ",")
-	if len(parts) != 2 {
-		return nil, errors.New("native CQL tests require exactly two distinct loopback nodes")
-	}
-	for i, part := range parts {
-		host, port, err := net.SplitHostPort(strings.TrimSpace(part))
-		ip := net.ParseIP(host)
-		n, numberErr := strconv.Atoi(port)
-		if err != nil || ip == nil || !ip.IsLoopback() || numberErr != nil || n < 1 || n > 65535 {
-			return nil, errors.New("native CQL fixture must use numeric loopback host:port addresses")
-		}
-		parts[i] = net.JoinHostPort(ip.String(), strconv.Itoa(n))
-	}
-	if parts[0] == parts[1] {
-		return nil, errors.New("native CQL fixture nodes must be distinct")
-	}
-	return parts, nil
-}
 
 func TestCassandraNativeFixtureGuard(t *testing.T) {
 	for _, raw := range []string{"db.example:9042,127.0.0.1:9042", "192.0.2.1:9042,127.0.0.1:9042", "127.0.0.1:9042", "127.0.0.1:9042,127.0.0.1:9042", "127.0.0.1:0,127.0.0.2:9042"} {
-		if _, err := localCQLAddresses(raw, "1"); err == nil {
+		if _, err := testfixture.CassandraAddresses(raw, "1"); err == nil {
 			t.Fatal("unsafe fixture accepted")
 		}
 	}
-	if _, err := localCQLAddresses("127.0.0.1:9042,127.0.0.2:9042", ""); err == nil {
+	if _, err := testfixture.CassandraAddresses("127.0.0.1:9042,127.0.0.2:9042", ""); err == nil {
 		t.Fatal("non-disposable fixture accepted")
 	}
-	if addresses, err := localCQLAddresses("", ""); err != nil || addresses != nil {
+	if addresses, err := testfixture.CassandraAddresses("", ""); err != nil || addresses != nil {
 		t.Fatal("default suite opted into native protocol")
 	}
-}
-
-type pinnedCQLDialer struct{ address string }
-
-func (d pinnedCQLDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	if address != d.address {
-		return nil, errors.New("CQL driver attempted to leave its pinned fixture node")
-	}
-	return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, network, d.address)
-}
-
-func nativeCQLSession(t *testing.T, address, keyspace string) *gocql.Session {
-	t.Helper()
-	host, portText, err := net.SplitHostPort(address)
-	if err != nil {
-		t.Fatal(err)
-	}
-	port, err := strconv.Atoi(portText)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := gocql.NewCluster(host)
-	cfg.Port, cfg.Keyspace, cfg.NumConns, cfg.ProtoVersion = port, keyspace, 1, 4
-	cfg.Timeout, cfg.ConnectTimeout, cfg.MaxWaitSchemaAgreement = 15*time.Second, 5*time.Second, 30*time.Second
-	cfg.Consistency = gocql.One
-	cfg.RetryPolicy = &gocql.SimpleRetryPolicy{NumRetries: 0}
-	cfg.DisableInitialHostLookup, cfg.IgnorePeerAddr = true, true
-	cfg.Events.DisableNodeStatusEvents, cfg.Events.DisableTopologyEvents, cfg.Events.DisableSchemaEvents = true, true, true
-	cfg.Metadata.CacheMode = gocql.Disabled
-	cfg.HostFilter = gocql.HostFilterFunc(func(h *gocql.HostInfo) bool { return h.ConnectAddress().Equal(net.ParseIP(host)) && h.Port() == port })
-	cfg.Dialer = pinnedCQLDialer{address: address}
-	session, err := cfg.CreateSession()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(session.Close)
-	return session
 }
 
 type nativeCQLColumn struct {
@@ -131,26 +64,8 @@ func nativeCQLTable(ctx context.Context, session *gocql.Session, keyspace, table
 	return id, columns, iter.Close()
 }
 
-func waitNativeCQL(ctx context.Context, check func(context.Context) error) error {
-	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	tick := time.NewTicker(100 * time.Millisecond)
-	defer tick.Stop()
-	var last error
-	for {
-		if last = check(bounded); last == nil {
-			return nil
-		}
-		select {
-		case <-bounded.Done():
-			return errors.Join(bounded.Err(), last)
-		case <-tick.C:
-		}
-	}
-}
-
 func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
-	addresses, err := localCQLAddresses(os.Getenv("GOMIGRATE_TEST_CASSANDRA_HOSTS"), os.Getenv("GOMIGRATE_TEST_CASSANDRA_DISPOSABLE"))
+	addresses, err := testfixture.CassandraAddresses(os.Getenv("GOMIGRATE_TEST_CASSANDRA_HOSTS"), os.Getenv("GOMIGRATE_TEST_CASSANDRA_DISPOSABLE"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +74,7 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	nodes := []*gocql.Session{nativeCQLSession(t, addresses[0], ""), nativeCQLSession(t, addresses[1], "")}
+	nodes := []*gocql.Session{testfixture.CassandraNode(t, addresses[0], ""), testfixture.CassandraNode(t, addresses[1], "")}
 	var hostIDs [2]gocql.UUID
 	for i, node := range nodes {
 		hostIDs[i], _, err = nativeCQLIdentity(ctx, node)
@@ -187,7 +102,11 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 	t.Logf("project=go-migrate owner=catalog-native run=%s resources=keyspace:%s nodes=%v condition=test-completion-or-failure", owner, keyspace, hostIDs)
 	created := false
 	var ownerID gocql.UUID
-	t.Cleanup(func() { cleanupNativeCQL(t, nodes, hostIDs, keyspace, owner, ownerTable, table, created, ownerID) })
+	t.Cleanup(func() {
+		if created {
+			testfixture.CassandraCleanup(t, nodes, hostIDs, keyspace, owner, ownerID, table)
+		}
+	})
 	if err := nodes[0].Query(`CREATE KEYSPACE "` + keyspace + `" WITH replication = {'class':'SimpleStrategy','replication_factor':2} AND durable_writes = true`).ExecContext(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +114,7 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 	if err := nodes[0].Query(`CREATE TABLE "` + keyspace + `"."` + ownerTable + `" (id int PRIMARY KEY) WITH comment = '` + owner + `'`).ExecContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
+	if err := testfixture.WaitCassandra(ctx, func(attempt context.Context) error {
 		for _, node := range nodes {
 			var id gocql.UUID
 			var comment string
@@ -222,7 +141,7 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer := nativeCQLSession(t, addresses[0], keyspace)
+	writer := testfixture.CassandraNode(t, addresses[0], keyspace)
 	if err := writer.Query(up.CQL).ExecContext(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +153,7 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 		"Payload":   {Kind: "regular", Position: -1, Type: "text", Order: "none"},
 	}
 	var tableID gocql.UUID
-	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
+	if err := testfixture.WaitCassandra(ctx, func(attempt context.Context) error {
 		var schemas [2]gocql.UUID
 		for i, node := range nodes {
 			host, schema, err := nativeCQLIdentity(attempt, node)
@@ -269,7 +188,7 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 	if err := writer.Query(down.CQL).ExecContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
+	if err := testfixture.WaitCassandra(ctx, func(attempt context.Context) error {
 		for i, node := range nodes {
 			host, _, err := nativeCQLIdentity(attempt, node)
 			if err != nil {
@@ -290,70 +209,4 @@ func TestCassandraCatalogNativeTwoNodeSchema(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func cleanupNativeCQL(t *testing.T, nodes []*gocql.Session, hostIDs [2]gocql.UUID, keyspace, owner, ownerTable, applicationTable string, created bool, ownerID gocql.UUID, extraTables ...string) {
-	t.Helper()
-	if !created {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	for i, node := range nodes {
-		host, _, err := nativeCQLIdentity(ctx, node)
-		if err != nil || host != hostIDs[i] {
-			t.Errorf("retained owned CQL keyspace %s: fixture identity unavailable/changed", keyspace)
-			return
-		}
-		var id gocql.UUID
-		var comment string
-		err = node.Query("SELECT id, comment FROM system_schema.tables WHERE keyspace_name = ? AND table_name = ?", keyspace, ownerTable).ScanContext(ctx, &id, &comment)
-		if err != nil || ownerID == (gocql.UUID{}) || id != ownerID || comment != owner {
-			t.Errorf("retained CQL keyspace %s: ownership marker cannot be verified", keyspace)
-			return
-		}
-		iter := node.Query("SELECT table_name FROM system_schema.tables WHERE keyspace_name = ?", keyspace).IterContext(ctx)
-		var name string
-		unexpected := false
-		for iter.Scan(&name) {
-			if name != ownerTable && name != applicationTable && !slices.Contains(extraTables, name) {
-				unexpected = true
-			}
-		}
-		if err := iter.Close(); err != nil || unexpected {
-			t.Errorf("retained CQL keyspace %s: unexpected table or unreadable metadata", keyspace)
-			return
-		}
-		for _, shape := range []struct{ table, field string }{{"views", "view_name"}, {"types", "type_name"}, {"functions", "function_name"}, {"aggregates", "aggregate_name"}, {"indexes", "index_name"}} {
-			query := fmt.Sprintf("SELECT %s FROM system_schema.%s WHERE keyspace_name = ? LIMIT 1", shape.field, shape.table)
-			err := node.Query(query, keyspace).ScanContext(ctx, &name)
-			if !errors.Is(err, gocql.ErrNotFound) {
-				t.Errorf("retained CQL keyspace %s: unexpected %s or unreadable metadata", keyspace, shape.table)
-				return
-			}
-		}
-	}
-	t.Logf("closing exclusively owned CQL keyspace %s after fixture/marker identity checks", keyspace)
-	cleanupStarted := time.Now()
-	if err := nodes[0].Query(`DROP KEYSPACE "` + keyspace + `"`).ExecContext(ctx); err != nil {
-		t.Errorf("CQL keyspace cleanup failed for %s: %v", keyspace, err)
-		return
-	}
-	if err := waitNativeCQL(ctx, func(attempt context.Context) error {
-		for i, node := range nodes {
-			var found string
-			err := node.Query("SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?", keyspace).ScanContext(attempt, &found)
-			if err == nil {
-				return fmt.Errorf("owned CQL keyspace still visible on node %d", i+1)
-			}
-			if !errors.Is(err, gocql.ErrNotFound) {
-				return fmt.Errorf("owned CQL keyspace inspection failed on node %d: %w", i+1, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Errorf("CQL cleanup verification failed for %s after %s: %v", keyspace, time.Since(cleanupStarted), err)
-		return
-	}
-	t.Logf("owned CQL keyspace %s confirmed absent on both nodes", keyspace)
 }

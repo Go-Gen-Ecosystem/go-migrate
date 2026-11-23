@@ -9,6 +9,7 @@ import (
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/cassandra"
 	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
@@ -56,6 +57,7 @@ var cliCodes = []struct {
 	{clickhouse.ErrTopology, "clickhouse_topology_unavailable"},
 	{clickhouse.ErrRead, "clickhouse_metadata_unavailable"},
 	{errDirectiveNotAllowed, "directive_not_allowed"},
+	{config.ErrCassandraConfig, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
 	{errNoMigrationsDir, "no_migrations_dir"},
 	{ErrPending, "pending"},
@@ -79,7 +81,24 @@ func errorCodes(err error) []string {
 				primary = append(primary, code)
 			}
 		}
-		return primary
+		base = primary
+	}
+	// Cassandra can report both an execution outcome and the evidence that
+	// kept it from completing. Clients need both to decide whether to recover.
+	for _, cause := range [...]struct {
+		err  error
+		code string
+	}{
+		{cassandra.ErrControlState, "cassandra_control_state"},
+		{cassandra.ErrTopology, "cassandra_topology_unavailable"},
+		{cassandra.ErrEvidence, "cassandra_schema_unverified"},
+	} {
+		if errors.Is(err, cause.err) {
+			if len(base) == 1 && base[0] == "error" {
+				base = base[:0]
+			}
+			base = append(base, cause.code)
+		}
 	}
 	if len(base) != 1 || base[0] != "error" {
 		return base

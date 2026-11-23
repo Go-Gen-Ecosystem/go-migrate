@@ -108,7 +108,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra (offline)")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
@@ -172,7 +172,7 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 	}
 	if operation == "bootstrap" && isMongoDB(cfg.Database.Driver) {
 		// MongoDB bootstrap keeps its existing catalog and option validation.
-		// ClickHouse and Neo4j journal controls require only database state.
+		// ClickHouse, Neo4j and Cassandra journal controls require only database state.
 		cfg, err = g.loadConfig(config.ForConnection)
 		if err != nil {
 			return nil, err
@@ -188,7 +188,7 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 	case config.Neo4jDriver:
 		return g.openNeo4j(ctx, cfg, operation)
 	case config.CassandraDriver:
-		return nil, cassandraUnavailable()
+		return g.openCassandra(ctx, cfg, operation)
 	}
 	if nativeControlOperation(operation) {
 		return nil, fmt.Errorf("%s requires a supported native driver: %w", operation, migrate.ErrInvalidArgument)

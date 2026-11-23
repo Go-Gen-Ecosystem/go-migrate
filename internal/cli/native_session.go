@@ -56,6 +56,7 @@ var nativeProfiles = map[string]nativeProfile{
 	config.MongoDBDriver:    {name: "MongoDB"},
 	config.ClickHouseDriver: {name: "ClickHouse", sqlPreview: true},
 	config.Neo4jDriver:      {name: "Neo4j", sqlPreview: true},
+	config.CassandraDriver:  {name: "Cassandra", sqlPreview: true},
 }
 
 func nativeProfileFor(driver string) (nativeProfile, bool) {

@@ -21,6 +21,7 @@ import (
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlname"
 )
 
 // ErrTopology means that the full physical target cannot be certified.
@@ -299,10 +300,7 @@ func normalizedRoutes(routes []nodeRoute) ([]nodeRoute, error) {
 
 func usableAddress(ip net.IP) bool { return ip != nil && !ip.IsUnspecified() && !ip.IsMulticast() }
 
-func validKeyspace(name string) bool {
-	lower := strings.ToLower(name)
-	return validCQLName(name, 48) && lower != "system" && !strings.HasPrefix(lower, "system_")
-}
+func validKeyspace(name string) bool { return cqlname.ValidKeyspace(name) }
 
 func validCQLName(name string, max int) bool {
 	if len(name) == 0 || len(name) > max {

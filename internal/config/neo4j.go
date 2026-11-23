@@ -19,22 +19,6 @@ import (
 
 var errNeo4jURI = errors.New("invalid Neo4j connection URI")
 
-// Resolve only configuration fields the selected URI actually uses. This
-// lets an environment or flag URI replace a YAML database or credential pair
-// even when the old YAML value references an unset environment variable.
-func (db *Database) selectNeo4jURIFields(priority source) {
-	u, err := url.Parse(db.DSN)
-	if err != nil || !isNeo4jScheme(u.Scheme) {
-		return
-	}
-	if u.User != nil {
-		db.User, db.Password = "", ""
-	}
-	if priority > fromYAML && u.Scheme != "bolt+unix" && u.Path != "" && u.Path != "/" {
-		db.Name = ""
-	}
-}
-
 func isNeo4jScheme(scheme string) bool {
 	switch scheme {
 	case "neo4j", "neo4j+s", "neo4j+ssc", "bolt", "bolt+s", "bolt+ssc", "bolt+unix":

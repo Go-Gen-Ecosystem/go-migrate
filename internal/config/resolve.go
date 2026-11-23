@@ -5,6 +5,7 @@ package config
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 )
 
@@ -132,8 +133,8 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if db.Driver == "" {
 		db.Driver = inferDriver(db.DSN)
 	}
-	if strings.EqualFold(db.Driver, Neo4jDriver) {
-		db.selectNeo4jURIFields(dsn.source)
+	if strings.EqualFold(db.Driver, Neo4jDriver) || strings.EqualFold(db.Driver, CassandraDriver) {
+		db.selectNativeURIFields(dsn.source)
 	}
 	if err := db.resolveCluster(o.Cluster, lookup); err != nil {
 		return err
@@ -144,6 +145,22 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		}
 	}
 	return expandMap(&db.Params, nil, lookup)
+}
+
+// A URI's own credentials supersede YAML credentials. A higher-priority URI
+// database path also supersedes YAML database.name without expanding it.
+// bolt+unix uses its path for the socket, so database.name still applies.
+func (db *Database) selectNativeURIFields(priority source) {
+	u, err := url.Parse(db.DSN)
+	if err != nil || !isNeo4jScheme(u.Scheme) && !isCassandraScheme(u.Scheme) {
+		return
+	}
+	if u.User != nil {
+		db.User, db.Password = "", ""
+	}
+	if priority > fromYAML && u.Scheme != "bolt+unix" && u.Path != "" && u.Path != "/" {
+		db.Name = ""
+	}
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
