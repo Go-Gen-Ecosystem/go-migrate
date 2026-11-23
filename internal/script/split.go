@@ -32,6 +32,8 @@ type Lexical struct {
 	TSQL bool
 	// Oracle enables alternative q-quoted literals and explicit PL/SQL blocks.
 	Oracle bool
+	// Firebird enables Firebird 5 Q literals and explicit PSQL blocks (Dialect 3).
+	Firebird bool
 	// SQLPL enables explicit compound blocks for Db2 SQL PL.
 	SQLPL bool
 }
@@ -85,9 +87,9 @@ func (s *splitter) run() []string {
 		case c == '[' && s.lx.TSQL:
 			s.hasCode = true
 			i = skipQuoted(src, i, ']', false)
-		case s.lx.Oracle && c|0x20 == 'q':
+		case (s.lx.Oracle || s.lx.Firebird) && c|0x20 == 'q':
 			s.hasCode = true
-			i = skipOracleQuote(src, i)
+			i = skipAlternativeQuote(src, i, s.lx)
 		case c == '-' && i+1 < len(src) && src[i+1] == '-' &&
 			(!s.lx.MySQLComments || i+2 >= len(src) || isSpace(src[i+2])):
 			i = skipLine(src, i)
@@ -173,8 +175,8 @@ func skipDollar(src string, i int) int {
 	return len(src)
 }
 
-func skipOracleQuote(src string, i int) int {
-	closer, start := oracleQuoteTag(src, i)
+func skipAlternativeQuote(src string, i int, lx Lexical) int {
+	closer, start := alternativeQuoteTag(src, i, lx)
 	if closer == "" {
 		return i + 1
 	}
@@ -182,6 +184,30 @@ func skipOracleQuote(src string, i int) int {
 		return start + end + len(closer)
 	}
 	return len(src)
+}
+
+// Firebird's lexer uses a single byte delimiter, permits whitespace and an
+// apostrophe, and has no Oracle national NQ prefix. Its comments do not nest.
+func alternativeQuoteTag(src string, i int, lx Lexical) (string, int) {
+	if !lx.Firebird {
+		return oracleQuoteTag(src, i)
+	}
+	if i+2 >= len(src) || src[i+1] != '\'' ||
+		(i > 0 && (isIdentByte(src[i-1]) || src[i-1] == '$')) {
+		return "", i
+	}
+	delimiter := src[i+2]
+	switch delimiter {
+	case '[':
+		delimiter = ']'
+	case '{':
+		delimiter = '}'
+	case '(':
+		delimiter = ')'
+	case '<':
+		delimiter = '>'
+	}
+	return string([]byte{delimiter, '\''}), i + 3
 }
 
 // oracleQuoteTag recognizes q'X...X' and nq'X...X', including paired brackets.
@@ -253,6 +279,7 @@ func blockComment(nested bool) lexState {
 
 // line advances st over one line, given without its line break.
 func (st lexState) line(s string, lx Lexical) lexState {
+	alternativeQuotes := lx.Oracle || lx.Firebird
 	for i := 0; i < len(s); {
 		if !st.inCode() {
 			i, st = st.inside(s, i)
@@ -272,8 +299,12 @@ func (st lexState) line(s string, lx Lexical) lexState {
 		case c == '[' && lx.TSQL:
 			st = lexState{closer: "]"}
 			i++
-		case lx.Oracle && c|0x20 == 'q':
-			if closer, start := oracleQuoteTag(s, i); closer != "" {
+		case alternativeQuotes && c|0x20 == 'q':
+			if lx.Firebird && i+2 == len(s) && s[i+1] == '\'' && (i == 0 || (!isIdentByte(s[i-1]) && s[i-1] != '$')) {
+				st.closer = "\n'"
+				return st
+			}
+			if closer, start := alternativeQuoteTag(s, i, lx); closer != "" {
 				st, i = lexState{closer: closer}, start
 				continue
 			}
@@ -463,8 +494,8 @@ func nextCodeEdit(sql string, from int, lx Lexical, identifiers bool) codeEdit {
 			if identifiers {
 				continue
 			}
-		case lx.Oracle && c|0x20 == 'q':
-			i = skipOracleQuote(sql, i)
+		case (lx.Oracle || lx.Firebird) && c|0x20 == 'q':
+			i = skipAlternativeQuote(sql, i, lx)
 			if i == at+1 {
 				continue
 			}

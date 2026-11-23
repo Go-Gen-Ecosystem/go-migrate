@@ -153,8 +153,8 @@ func Resolve(db Database) (string, string, error) {
 	if cockroachDBSelected(db.Driver, db.DSN) {
 		return "", "", ErrCockroachDBConfig
 	}
-	if redshiftSelected(db.Driver, db.DSN) {
-		return "", "", ErrRedshiftOffline
+	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
+		return "", "", err
 	}
 	d, err := resolveDialect(db)
 	if err != nil {
@@ -225,6 +225,8 @@ func inferDriver(dsn string) string {
 		return CockroachDBDriver
 	case strings.HasPrefix(lower, "redshift://"):
 		return RedshiftDriver
+	case strings.HasPrefix(lower, "firebird://"):
+		return FirebirdDriver
 	case strings.HasPrefix(lower, "cassandra://"), strings.HasPrefix(lower, "cassandras://"):
 		return CassandraDriver
 	case strings.HasPrefix(lower, "clickhouse://"):

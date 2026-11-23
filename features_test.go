@@ -226,6 +226,47 @@ func TestLintWithoutDatabase(t *testing.T) {
 	}
 }
 
+func TestFirebirdLintChecksOnlyExecutableStatementsForItsDialect(t *testing.T) {
+	fsys := files(
+		"1_products.sql", "-- +migrate DBMS firebird\n"+`SELECT q'{an apostrophe's ; RECREATE TABLE hidden (id INT)}' FROM RDB$DATABASE;
+RECREATE TABLE products (id INTEGER PRIMARY KEY);`,
+		"2_other.sql", "-- +migrate DBMS postgres\nRECREATE TABLE wrong_target (id INTEGER);",
+		"beforeMigrate.sql", "RECREATE TABLE audit_log (id INTEGER);",
+	)
+	findings, err := Lint("Firebird", WithFS(fsys))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, f := range findings {
+		if f.Rule != "firebird-recreate-table" {
+			continue
+		}
+		if f.Source == "1_products.sql" && f.Statement != 2 || f.Source == "beforeMigrate.sql" && f.Event != "beforeMigrate" {
+			t.Fatalf("incorrect finding location: %+v", f)
+		}
+		found = append(found, f.Source)
+	}
+	eq(t, found, []string{"1_products.sql", "beforeMigrate.sql"})
+	if _, err := New(openDB(t), "firebird", WithFS(fsys)); !errors.Is(err, ErrUnsupportedDialect) {
+		t.Fatalf("online Firebird construction = %v", err)
+	}
+}
+
+func TestFirebirdLintChecksExpandedCallbackSQL(t *testing.T) {
+	findings, err := Lint("firebird", WithFS(files("beforeMigrate.sql", "${maintenance}")),
+		WithPlaceholders(map[string]string{"maintenance": "SELECT 1 FROM RDB$DATABASE; RECREATE TABLE audit_log(id INT);"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if f.Rule == "firebird-recreate-table" && f.Event == "beforeMigrate" && f.Source == "beforeMigrate.sql" {
+			return
+		}
+	}
+	t.Fatalf("missing finding in expanded callback: %+v", findings)
+}
+
 func TestRedshiftLintUsesCatalogDialectOnly(t *testing.T) {
 	fsys := files(
 		"1_warehouse.sql", "-- +migrate DBMS redshift\n"+`CREATE PROCEDURE refresh() AS $body$

@@ -45,8 +45,9 @@ func newInitCmd(g *globals) *cobra.Command {
 			if isCassandra(driver) {
 				return cassandraCreateError()
 			}
-			if strings.EqualFold(driver, config.RedshiftDriver) && cmd.Flags().Changed("init-dsn") {
-				return fmt.Errorf("the offline Redshift profile does not accept --init-dsn: %w", migrate.ErrInvalidArgument)
+			offlineName := config.OfflineSQLName(driver)
+			if offlineName != "" && cmd.Flags().Changed("init-dsn") {
+				return fmt.Errorf("the offline %s profile does not accept --init-dsn: %w", offlineName, migrate.ErrInvalidArgument)
 			}
 			path := g.configPath
 			if path == "" {
@@ -59,8 +60,8 @@ func newInitCmd(g *globals) *cobra.Command {
 			// Quote values so a DSN containing ':', '#' or '*' stays one YAML scalar.
 			body := fmt.Sprintf(config.Template, strconv.Quote(driver), strconv.Quote(dsn), strconv.Quote(dir))
 			switch {
-			case strings.EqualFold(driver, config.RedshiftDriver):
-				body = fmt.Sprintf("database:\n  driver: redshift\nmigrations:\n  dir: %s\n", strconv.Quote(dir))
+			case offlineName != "":
+				body = fmt.Sprintf("database:\n  driver: %s\nmigrations:\n  dir: %s\n", strings.ToLower(offlineName), strconv.Quote(dir))
 			case isCockroachDB(driver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "cockroachdb://localhost:26257/app?gomigrate_schema=public&sslmode=verify-full"
@@ -98,8 +99,8 @@ func newInitCmd(g *globals) *cobra.Command {
 					p.printf("Created %s and %s/\nNext: configure your database, gomigrate_schema and TLS credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql.\n", path, dir)
 					return
 				}
-				if strings.EqualFold(driver, config.RedshiftDriver) {
-					p.printf("Created %s and %s/\nNext: author SQL migrations and run gomigrate lint (Redshift offline lint only).\n", path, dir)
+				if offlineName != "" {
+					p.printf("Created %s and %s/\nNext: author SQL migrations and run gomigrate lint (%s offline lint only).\n", path, dir, offlineName)
 					return
 				}
 				if isNeo4j(driver) {

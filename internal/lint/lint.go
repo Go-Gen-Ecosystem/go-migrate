@@ -54,18 +54,21 @@ type Migration struct {
 
 // stmtCtx is what a rule sees for one statement.
 type stmtCtx struct {
-	dialect      string
-	norm         string          // normalized statement
-	noTx         bool            // runs outside a transaction
-	created      map[string]bool // tables created earlier in this migration
-	table        string          // normalized target table, if any
-	actions      []string        // ALTER TABLE actions, split at top-level commas
-	createsTable bool            // guarantees a newly created table on success
-	createsIndex bool            // PostgreSQL CREATE INDEX
-	concurrent   bool            // PostgreSQL concurrent index operation
-	truncate     bool            // Redshift TRUNCATE, parsed as keywords and relation
-	appendRows   bool            // Redshift ALTER TABLE ... APPEND FROM
-	vacuum       bool            // Redshift VACUUM
+	dialect       string
+	norm          string          // normalized statement
+	noTx          bool            // runs outside a transaction
+	created       map[string]bool // tables created earlier in this migration
+	table         string          // normalized target table, if any
+	actions       []string        // ALTER TABLE actions, split at top-level commas
+	createsTable  bool            // guarantees a newly created table on success
+	createsIndex  bool            // PostgreSQL CREATE INDEX
+	concurrent    bool            // PostgreSQL concurrent index operation
+	truncate      bool            // Redshift TRUNCATE, parsed as keywords and relation
+	appendRows    bool            // Redshift ALTER TABLE ... APPEND FROM
+	vacuum        bool            // Redshift VACUUM
+	recreateTable bool            // Firebird RECREATE TABLE
+	autonomous    bool            // Firebird PSQL autonomous transaction
+	unbounded     bool            // Firebird UPDATE/DELETE without WHERE or ROWS
 }
 
 // existing reports whether the statement acts on a table that already
@@ -156,8 +159,19 @@ var statementRules = []rule{
 	{id: "unbounded-write", severity: Warning, message: "UPDATE or DELETE without WHERE touches every row",
 		hint: "add a WHERE clause, or batch large backfills to avoid long locks",
 		match: func(c *stmtCtx) bool {
+			if c.dialect == "firebird" {
+				return c.unbounded
+			}
 			return (strings.HasPrefix(c.norm, "UPDATE ") || strings.HasPrefix(c.norm, "DELETE ")) && !topLevel(c.norm, " WHERE ")
 		}},
+	{id: "firebird-recreate-table", severity: Warning, dialects: []string{"firebird"},
+		message: "Firebird RECREATE TABLE drops an existing table and its data before creating the replacement; dependencies can prevent it",
+		hint:    "use ALTER TABLE for a data-preserving change, or plan an explicit backup and replacement",
+		match:   func(c *stmtCtx) bool { return c.recreateTable }},
+	{id: "firebird-autonomous-transaction", severity: Warning, dialects: []string{"firebird"},
+		message: "Firebird PSQL autonomous transactions commit independently when their work succeeds; rolling back the caller does not undo those commits",
+		hint:    "review recovery and independent side effects when this block or routine executes",
+		match:   func(c *stmtCtx) bool { return c.autonomous }},
 	{id: "index-not-concurrent", severity: Warning, dialects: []string{"postgres"},
 		message: "CREATE INDEX without CONCURRENTLY blocks writes to the table while it builds",
 		hint:    "use CREATE INDEX CONCURRENTLY in a migration marked '-- +migrate Up notransaction'",
@@ -236,7 +250,11 @@ var actionRules = []rule{
 
 // Normalize prepares a statement for rule matching.
 func Normalize(stmt string, lx script.Lexical) string {
-	return strings.ToUpper(strings.Join(strings.Fields(script.Code(stmt, lx)), " "))
+	return normalizeCode(script.Code(stmt, lx))
+}
+
+func normalizeCode(code string) string {
+	return strings.ToUpper(strings.Join(strings.Fields(code), " "))
 }
 
 // Check returns the issues found in one migration, in statement order. A
@@ -259,8 +277,15 @@ func Check(m Migration) []Issue {
 	hasDDL, hasTimeout := false, false
 	for i, payload := range m.Up {
 		statements := []string{payload}
-		if m.Lexical.TSQL || m.Dialect == "redshift" {
+		switch {
+		case m.Lexical.TSQL || m.Dialect == "redshift":
 			statements = script.Split(payload, m.Lexical)
+		case m.Dialect == "firebird" && strings.Contains(payload, ";"):
+			// Placeholders expand after parsing and can introduce more DSQL.
+			// Keep actual PSQL bodies intact, including their inner semicolons.
+			if !firebirdPSQL(pgHeader{sql: script.Code(payload, m.Lexical)}) {
+				statements = script.Split(payload, m.Lexical)
+			}
 		}
 		for _, stmt := range statements {
 			c := newStmtCtx(m, stmt, created)
@@ -300,7 +325,12 @@ func Check(m Migration) []Issue {
 }
 
 func newStmtCtx(m Migration, stmt string, created map[string]bool) *stmtCtx {
-	c := &stmtCtx{dialect: m.Dialect, norm: Normalize(stmt, m.Lexical), noTx: m.NoTx, created: created}
+	code := script.Code(stmt, m.Lexical)
+	c := &stmtCtx{dialect: m.Dialect, norm: normalizeCode(code), noTx: m.NoTx, created: created}
+	if m.Dialect == "firebird" {
+		c.parseFirebirdCommands(code)
+		return c
+	}
 	if m.Dialect == "redshift" {
 		c.parseRedshiftCommands(stmt)
 	}

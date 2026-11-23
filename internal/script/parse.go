@@ -31,6 +31,11 @@ var (
 	ErrUnknownDirective    = errors.New("unknown directive")
 	ErrTSQLBatch           = errors.New("expected GO on its own line outside StatementBegin; GO counts are unsupported")
 	ErrPLSQLBlock          = errors.New("wrap Oracle PL/SQL in StatementBegin/StatementEnd and omit the SQL*Plus slash")
+	ErrFirebirdBlock       = errors.New("a Firebird StatementBegin/StatementEnd block must contain one statement; put each PSQL body in its own block")
+	ErrFirebirdPSQL        = errors.New("wrap Firebird PSQL in StatementBegin/StatementEnd")
+	ErrFirebirdTerm        = errors.New("SET TERM is an isql client command; omit it and wrap Firebird PSQL in StatementBegin/StatementEnd")
+	ErrFirebirdToken       = errors.New("unterminated Firebird literal, quoted identifier or comment")
+	ErrFirebirdQDelimiter  = errors.New("a newline delimiter in a Firebird Q literal is unsupported; use a same-line delimiter")
 	ErrSQLPLBlock          = errors.New("wrap Db2 SQL PL in StatementBegin/StatementEnd and omit CLP terminators")
 )
 
@@ -207,6 +212,7 @@ func Parse(content []byte, def Direction, lx Lexical) (Script, error) {
 		cur       *Section
 		seen      [2]bool
 		markers   bool
+		psqlDepth int
 		inBlock   bool
 		buf       chunkBuilder
 		blockLine int
@@ -242,9 +248,19 @@ func Parse(content []byte, def Direction, lx Lexical) (Script, error) {
 		var m []string
 		if st.inCode() && mayBeDirective(line) {
 			m = directive.FindStringSubmatch(line)
+			if lx.Firebird && inBlock && m != nil &&
+				(psqlDepth > 0 || !strings.EqualFold(m[1], "StatementEnd")) {
+				m = nil
+			}
 		}
 		if m == nil {
+			if lx.Firebird && inBlock {
+				psqlDepth = firebirdLineDepth(line, st, psqlDepth)
+			}
 			st = st.line(line, lx)
+			if lx.Firebird && st.closer == "\n'" {
+				return Script{}, fmt.Errorf("line %d: %w", lineNo, ErrFirebirdQDelimiter)
+			}
 			buf.appendLine(line, st.inCode())
 			st = st.newline()
 			continue
@@ -318,11 +334,14 @@ func Parse(content []byte, def Direction, lx Lexical) (Script, error) {
 			return Script{}, fmt.Errorf("line %d: %w %q", lineNo, ErrUnknownDirective, m[1])
 		}
 	}
+	if lx.Firebird && !st.inCode() {
+		return Script{}, ErrFirebirdToken
+	}
 	if inBlock {
 		return Script{}, fmt.Errorf("line %d: %w", blockLine, ErrUnbalancedBlock)
 	}
 	flush(false)
-	if lx.Oracle || lx.SQLPL {
+	if lx.Oracle || lx.SQLPL || lx.Firebird {
 		for _, section := range []Section{sc.Up, sc.Down} {
 			for _, chunk := range section.chunks {
 				if err := checkCompoundChunk(chunk, lx); err != nil {
@@ -337,22 +356,108 @@ func Parse(content []byte, def Direction, lx Lexical) (Script, error) {
 var oraPLSQLStart = regexp.MustCompile(`(?is)^\s*(?:BEGIN|DECLARE|CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:FUNCTION|PROCEDURE|PACKAGE|TRIGGER|TYPE\s+BODY))\b`)
 var db2SQLPLStart = regexp.MustCompile(`(?is)^\s*(?:BEGIN|CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE|TRIGGER|MODULE))\b`)
 
+var firebirdPSQLStart = regexp.MustCompile(`(?is)^\s*(?:EXECUTE\s+BLOCK|(?:CREATE\s+(?:OR\s+ALTER\s+)?|ALTER\s+|RECREATE\s+)(?:PROCEDURE|FUNCTION|TRIGGER|PACKAGE))\b`)
+var firebirdSetTerm = regexp.MustCompile(`(?is)(?:^|;)\s*SET\s+TERM\b`)
+
 func startsPLSQL(sql string, lx Lexical) bool { return oraPLSQLStart.MatchString(Code(sql, lx)) }
 
 func checkCompoundChunk(c chunk, lx Lexical) error {
+	if lx.Firebird && firebirdSetTerm.MatchString(code(c.sql, lx, false)) {
+		return ErrFirebirdTerm
+	}
 	if c.verbatim {
+		if lx.Firebird {
+			return checkFirebirdBlock(c.sql)
+		}
 		if lx.Oracle && startsPLSQL(c.sql, lx) && !strings.HasSuffix(strings.TrimSpace(Code(c.sql, lx)), ";") {
 			return ErrPLSQLBlock
 		}
 		return nil
 	}
 	for _, stmt := range Split(c.sql, lx) {
+		if lx.Firebird && firebirdPSQLStart.MatchString(Code(stmt, lx)) {
+			return ErrFirebirdPSQL
+		}
 		if lx.SQLPL && db2SQLPLStart.MatchString(Code(stmt, lx)) {
 			return ErrSQLPLBlock
 		}
 		if lx.Oracle && startsPLSQL(stmt, lx) {
 			return ErrPLSQLBlock
 		}
+	}
+	return nil
+}
+
+// Only explicit Firebird blocks need this second token pass. The common line
+// lexer retains its original state layout and byte-at-a-time hot path.
+func firebirdLineDepth(line string, st lexState, depth int) int {
+	if !st.inCode() {
+		end, next := st.inside(line, 0)
+		if !next.inCode() {
+			return depth
+		}
+		line = line[end:]
+	}
+	sql := code(line, Lexical{Firebird: true}, false)
+	for sql != "" {
+		word, rest := PostgresToken(sql)
+		sql = rest
+		switch {
+		case strings.EqualFold(word, "BEGIN"), strings.EqualFold(word, "CASE"):
+			depth++
+		case strings.EqualFold(word, "END") && depth > 0:
+			depth--
+		}
+	}
+	return depth
+}
+
+func checkFirebirdBlock(sql string) error {
+	lx := Lexical{Firebird: true}
+	if !firebirdPSQLStart.MatchString(Code(sql, lx)) {
+		if len(Split(sql, lx)) > 1 {
+			return ErrFirebirdBlock
+		}
+		return nil
+	}
+	// Local DECLARE PROCEDURE/FUNCTION bodies can precede the enclosing BEGIN.
+	// Their top-level END closes a declaration, not the enclosing statement.
+	plain := code(sql, lx, false)
+	remaining := plain
+	depth, locals := 0, 0
+	body, ended, declared := false, false, false
+	for remaining != "" {
+		word, rest := PostgresToken(remaining)
+		remaining = rest
+		if ended && word != "" && word != ";" {
+			return ErrFirebirdBlock
+		}
+		if depth == 0 && declared && (strings.EqualFold(word, "PROCEDURE") || strings.EqualFold(word, "FUNCTION")) {
+			locals++
+		}
+		declared = depth == 0 && strings.EqualFold(word, "DECLARE")
+		switch {
+		case strings.EqualFold(word, "BEGIN"):
+			depth++
+			body = true
+		case strings.EqualFold(word, "CASE") && depth > 0:
+			depth++
+		case strings.EqualFold(word, "END") && depth > 0:
+			depth--
+			if depth == 0 {
+				if locals > 0 {
+					locals--
+				} else {
+					ended = true
+				}
+			}
+		}
+	}
+	if body && !ended {
+		return ErrFirebirdBlock
+	}
+	if !body && len(Split(sql, lx)) > 1 {
+		return ErrFirebirdBlock
 	}
 	return nil
 }

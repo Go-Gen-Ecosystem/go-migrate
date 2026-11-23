@@ -61,6 +61,7 @@ var cliCodes = []struct {
 	{config.ErrCassandraConfig, "invalid_argument"},
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
+	{config.ErrFirebirdOffline, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
 	{errNoMigrationsDir, "no_migrations_dir"},
 	{ErrPending, "pending"},

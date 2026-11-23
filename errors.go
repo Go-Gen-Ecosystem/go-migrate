@@ -99,6 +99,11 @@ var (
 	ErrUnknownDirective    = script.ErrUnknownDirective
 	ErrTSQLBatch           = script.ErrTSQLBatch
 	ErrPLSQLBlock          = script.ErrPLSQLBlock
+	ErrFirebirdBlock       = script.ErrFirebirdBlock
+	ErrFirebirdPSQL        = script.ErrFirebirdPSQL
+	ErrFirebirdTerm        = script.ErrFirebirdTerm
+	ErrFirebirdToken       = script.ErrFirebirdToken
+	ErrFirebirdQDelimiter  = script.ErrFirebirdQDelimiter
 	ErrSQLPLBlock          = script.ErrSQLPLBlock
 	ErrUnsupportedDialect  = dialect.ErrUnsupported
 	ErrInvalidIdentifier   = dialect.ErrInvalidIdentifier

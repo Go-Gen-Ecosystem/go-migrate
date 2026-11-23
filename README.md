@@ -903,6 +903,22 @@ Database execution, migration history and rollback on Redshift are pending.
 
 [AWS TRUNCATE](https://docs.aws.amazon.com/redshift/latest/dg/r_TRUNCATE.html) · [AWS ALTER TABLE APPEND](https://docs.aws.amazon.com/redshift/latest/dg/r_ALTER_TABLE_APPEND.html) · [AWS VACUUM](https://docs.aws.amazon.com/redshift/latest/dg/r_VACUUM_command.html)
 
+### Firebird
+
+Run `gomigrate lint --driver firebird --dir migrations` to inspect Firebird
+5 SQL files offline. The same analysis is available through `migrate.Lint`
+and the MCP `lint` tool. A `firebird-recreate-table` finding identifies a
+statement that can delete existing rows by dropping and recreating a table.
+The finding reports the source file and statement number. The linter also flags
+autonomous transactions because their writes can survive a rollback of the
+outer migration. [Firebird 5 language reference](https://firebirdsql.org/file/documentation/html/en/refdocs/fblangref50/firebird-50-language-reference.html#fblangref50-ddl-tbl-recreate)
+
+Use go-migrate's `StatementBegin` and `StatementEnd` directives around a
+procedural statement with internal semicolons. The `SET TERM` command belongs
+to the Firebird `isql` client. Alternative quoted strings can span lines. Use
+a single-byte delimiter other than a newline for these strings. Database
+execution and rollback on Firebird are pending.
+
 ### Lint behavior
 
 - Rules know the dialect.
