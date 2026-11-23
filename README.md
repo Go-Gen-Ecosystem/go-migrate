@@ -684,6 +684,40 @@ Recovery issues no application DDL and also works through
 after reservation and before dispatch can leave a pending claim that requires
 operator investigation.
 
+## CockroachDB table catalogs
+
+The Go package `cockroachdb` reads pairs such as `1_accounts.up.sql` and
+`1_accounts.down.sql`. An Up file creates one table with a single-column
+primary key. Its optional Down file drops that same table.
+
+```sql
+-- 1_accounts.up.sql
+CREATE TABLE accounts (id UUID PRIMARY KEY, enabled BOOL NOT NULL);
+```
+
+```go
+catalog, err := cockroachdb.ParseCatalog(os.DirFS("migrations"))
+if err != nil {
+    return err
+}
+statement, err := catalog.Statement("1", migrate.Up)
+if err != nil {
+    return err
+}
+sqlText, err := statement.SQL("billing")
+if err != nil {
+    return err
+}
+fmt.Println(sqlText)
+```
+
+The rendered SQL qualifies the table with the requested schema. The checksum
+identifies its canonical Up definition before schema binding. Catalog loading
+works offline. Native CockroachDB execution and recovery are pending.
+The PostgreSQL execution path rejects CockroachDB because its session advisory
+lock compatibility functions can return success to competing clients for
+the same key. [CockroachDB compatibility](https://www.cockroachlabs.com/docs/stable/postgresql-compatibility)
+
 ## SQLite driver selection
 
 `sqlite` and its `sqlite3` alias use the pure-Go driver in the CLI. A build

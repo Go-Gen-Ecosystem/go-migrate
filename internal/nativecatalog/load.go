@@ -37,10 +37,10 @@ type Pair[T any] struct {
 }
 
 // Load compiles each regular migration file as it is read. Sorting, pairing
-// and input limits are shared by CQL and Cypher. Compiler errors retain the
-// source path and their original identity.
+// and input limits are shared by the native SQL, CQL and Cypher profiles.
+// Compiler errors retain the source path and their original identity.
 func Load[T any](fsys fs.FS, ext string, compile func([]byte) (T, error)) ([]*Pair[T], error) {
-	if fsys == nil || compile == nil || (ext != ".cypher" && ext != ".cql") {
+	if fsys == nil || compile == nil || (ext != ".cypher" && ext != ".cql" && ext != ".sql") {
 		return nil, migrate.ErrInvalidArgument
 	}
 	var pairs []*Pair[T]

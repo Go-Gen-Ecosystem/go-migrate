@@ -9,35 +9,20 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"net"
-	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/go-gen-ecosystem/go-migrate/internal/testfixture"
 )
 
 // This is intentionally the public PostgreSQL composition against CockroachDB,
 // not a native CockroachDB executor. A successful no-op compatibility function
 // must never be mistaken for cross-session exclusion by the migration runner.
 func TestCockroachPostgresNativeRejectsNoOpAdvisoryLock(t *testing.T) {
-	dsn := os.Getenv("GOMIGRATE_TEST_COCKROACH_DSN")
-	if dsn == "" {
-		t.Skip("GOMIGRATE_TEST_COCKROACH_DSN not set for the owned local fixture")
-	}
-	cfg, err := pgx.ParseConfig(dsn)
-	if err != nil || cfg.Database == "" || !cockroachFixtureLoopback(cfg.Host) {
-		t.Fatal("CockroachDB lock proof requires a valid explicit database on a numeric loopback fixture")
-	}
-	for _, fallback := range cfg.Fallbacks {
-		if !cockroachFixtureLoopback(fallback.Host) {
-			t.Fatal("CockroachDB lock proof refuses non-loopback fallback routes")
-		}
-	}
+	db, targetDatabase := testfixture.Cockroach(t)
 	var entropy [16]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
 		t.Fatal("cannot generate isolated lock-proof identifiers")
@@ -50,18 +35,10 @@ func TestCockroachPostgresNativeRejectsNoOpAdvisoryLock(t *testing.T) {
 	}
 	key |= 1
 	t.Logf("project=go-migrate owner=%s run=%s resources=three private SQL sessions; expected absent tables=%s,%s; termination=test completion/failure closes sessions; unexpected tables retained", t.Name(), token, history, application)
-	db := sql.OpenDB(stdlib.GetConnector(*cfg))
-	db.SetMaxOpenConns(3)
-	db.SetMaxIdleConns(3)
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Error("close private CockroachDB test pool failed")
-		}
-	})
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	var version, database, schema string
-	if err := db.QueryRowContext(ctx, "SELECT version(), current_database(), current_schema()").Scan(&version, &database, &schema); err != nil || !strings.Contains(version, "CockroachDB") || database != cfg.Database || !cockroachFixtureIdentifier(schema) {
+	if err := db.QueryRowContext(ctx, "SELECT version(), current_database(), current_schema()").Scan(&version, &database, &schema); err != nil || !strings.Contains(version, "CockroachDB") || database != targetDatabase || !cockroachFixtureIdentifier(schema) {
 		t.Fatal("cannot certify the local CockroachDB target and current schema")
 	}
 	assertAbsent := func(ctx context.Context) {
@@ -118,11 +95,6 @@ func TestCockroachPostgresNativeRejectsNoOpAdvisoryLock(t *testing.T) {
 		t.Fatal("PostgreSQL Up did not reject CockroachDB before history or application DDL")
 	}
 	assertAbsent(ctx)
-}
-
-func cockroachFixtureLoopback(host string) bool {
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 func cockroachFixtureIdentifier(name string) bool {
