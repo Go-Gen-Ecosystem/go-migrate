@@ -294,28 +294,6 @@ func emptyExtensions(value any) bool {
 
 func tableFingerprint(table tableEvidence) string { table.Fingerprint = ""; return evidenceHash(table) }
 
-func qualifiedDDL(keyspace string, st Statement, createID string) (string, error) {
-	if !validKeyspace(keyspace) {
-		return "", migrate.ErrInvalidArgument
-	}
-	compiled, err := compileStatement([]byte(st.CQL))
-	if err != nil || !reflect.DeepEqual(compiled, st) {
-		return "", migrate.ErrInvalidArgument
-	}
-	qualified := quote(keyspace) + "." + quote(st.Name)
-	if st.Kind == DropTable {
-		if createID != "" {
-			return "", migrate.ErrInvalidArgument
-		}
-		return "DROP TABLE " + qualified, nil
-	}
-	id, ok := canonicalUUID(createID)
-	if !ok || id != createID {
-		return "", migrate.ErrInvalidArgument
-	}
-	return "CREATE TABLE " + qualified + strings.TrimPrefix(st.CQL, "CREATE TABLE "+quote(st.Name)) + " WITH ID = " + id, nil
-}
-
 // The journal uses the same per-member evidence and dependency checks as
 // application tables, with one narrowly admitted protected schema.
 func inspectJournalTable(ctx context.Context, session *gocql.Session, keyspace string) (string, bool, error) {

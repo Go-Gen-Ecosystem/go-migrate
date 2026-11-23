@@ -16,6 +16,7 @@ import (
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	"github.com/go-gen-ecosystem/go-migrate/internal/cqlroute"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlschema"
 	"github.com/go-gen-ecosystem/go-migrate/internal/fieldhash"
 )
 
@@ -210,10 +211,16 @@ func tokenSet(raw any) ([]string, string, bool) {
 }
 
 func metadataRowLimit(query string) int {
-	if query == topologyQuery {
+	switch query {
+	case topologyQuery:
 		return maxTopologyRows
+	case tableColumnQuery:
+		return cqlschema.MaxColumns
+	case tableViewsQuery:
+		return 512
+	default:
+		return maxMembers
 	}
-	return maxMembers
 }
 
 func normalizeRoutes(routes []route) ([]route, error) {

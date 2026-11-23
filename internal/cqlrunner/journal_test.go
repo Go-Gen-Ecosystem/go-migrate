@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package cassandra
+package cqlrunner
 
 import (
 	"context"
@@ -314,7 +314,7 @@ func TestJournalCapacityRefusesBeforeAnyLWT(t *testing.T) {
 
 func TestJournalInputAndLogicalScopeAreSeparateFromClaimTopology(t *testing.T) {
 	for _, keyspace := range []string{"", "system", "SYSTEM_SCHEMA", "has.dot", "has space", strings.Repeat("x", 49)} {
-		if _, err := newJournal(&gocql.Session{}, keyspace); !errors.Is(err, migrate.ErrInvalidArgument) {
+		if _, err := newJournal(testBackend{}, keyspace); !errors.Is(err, migrate.ErrInvalidArgument) {
 			t.Fatal("invalid keyspace accepted")
 		}
 	}

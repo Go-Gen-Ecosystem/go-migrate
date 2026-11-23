@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package cassandra_test
+package testfixture
 
 import (
 	"context"
@@ -9,24 +9,43 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 )
 
-// This fixture wrapper carries the real endpoint's uncompressed CQLv4 socket.
-// It loses only the exact approved QUERY stream's successful SCHEMA_CHANGE
-// response, after the complete real response has arrived. No query error is
-// fabricated, and no protocol payload or approval token is logged or persisted.
-type nativeCQLFault struct {
-	mu        sync.Mutex
-	statement string
-	runs      int
-	faulted   bool
-	droppedOn string
-	hit       chan struct{}
+// CQLFault drops one exact approved QUERY stream's successful schema response.
+// It carries the real endpoint's uncompressed CQLv4 socket, without fabricating
+// server errors or logging protocol payloads. ArmBeforeWrite is a distinct,
+// explicit pre-dispatch mode. Count also exposes any forbidden replay.
+type CQLFault struct {
+	mu          sync.Mutex
+	statement   string
+	runs        int
+	faulted     bool
+	droppedOn   string
+	hit         chan struct{}
+	beforeWrite bool
+	observeOnly bool
 }
 
-func (f *nativeCQLFault) arm(statement string) {
+// Arm selects exact CQL for one after-success response loss.
+func (f *CQLFault) Arm(statement string) {
+	f.arm(statement, false, false)
+}
+
+// ArmBeforeWrite closes the exact QUERY's socket before forwarding its final
+// bytes. Unlike Arm, this proves a claimed operation without a complete dispatch.
+func (f *CQLFault) ArmBeforeWrite(statement string) {
+	f.arm(statement, true, false)
+}
+
+// Observe counts exact QUERY attempts without discarding requests or responses.
+func (f *CQLFault) Observe(statement string) {
+	f.arm(statement, false, true)
+}
+
+func (f *CQLFault) arm(statement string, beforeWrite, observeOnly bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.statement = statement
@@ -34,16 +53,26 @@ func (f *nativeCQLFault) arm(statement string) {
 	f.faulted = false
 	f.droppedOn = ""
 	f.hit = make(chan struct{})
+	f.beforeWrite = beforeWrite
+	f.observeOnly = observeOnly
 }
-func (f *nativeCQLFault) count() int { f.mu.Lock(); defer f.mu.Unlock(); return f.runs }
 
-type nativeCQLFrame struct {
+// Count returns matching complete QUERY attempts observed by the wrapper.
+func (f *CQLFault) Count() int { f.mu.Lock(); defer f.mu.Unlock(); return f.runs }
+
+// Hit closes only when the armed request or successful response is discarded.
+func (f *CQLFault) Hit() <-chan struct{} { f.mu.Lock(); defer f.mu.Unlock(); return f.hit }
+
+// DroppedOn identifies the owned endpoint whose request or response was lost.
+func (f *CQLFault) DroppedOn() string { f.mu.Lock(); defer f.mu.Unlock(); return f.droppedOn }
+
+type cqlFrame struct {
 	header [9]byte
 	body   []byte
 }
 
-func nativeCQLReadFrame(r io.Reader) (nativeCQLFrame, error) {
-	var frame nativeCQLFrame
+func cqlReadFrame(r io.Reader) (cqlFrame, error) {
+	var frame cqlFrame
 	if _, err := io.ReadFull(r, frame.header[:]); err != nil {
 		return frame, err
 	}
@@ -59,10 +88,10 @@ func nativeCQLReadFrame(r io.Reader) (nativeCQLFrame, error) {
 	return frame, err
 }
 
-type nativeCQLFaultConn struct {
+type cqlFaultConn struct {
 	net.Conn
 	address      string
-	fault        *nativeCQLFault
+	fault        *CQLFault
 	writeMu      sync.Mutex
 	writePending []byte
 	streamsMu    sync.Mutex
@@ -71,7 +100,7 @@ type nativeCQLFaultConn struct {
 	readPending  []byte
 }
 
-func (c *nativeCQLFaultConn) Write(data []byte) (int, error) {
+func (c *cqlFaultConn) Write(data []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	if len(c.writePending)+len(data) > (8<<20)+9 {
@@ -96,10 +125,20 @@ func (c *nativeCQLFaultConn) Write(data []byte) (int, error) {
 			if length <= len(body)-4 {
 				c.fault.mu.Lock()
 				match := c.fault.statement != "" && string(body[4:4+length]) == c.fault.statement
+				dropBeforeWrite := match && c.fault.beforeWrite && !c.fault.faulted
 				if match {
 					c.fault.runs++
 				}
+				if dropBeforeWrite {
+					c.fault.faulted = true
+					c.fault.droppedOn = c.address
+					close(c.fault.hit)
+				}
 				c.fault.mu.Unlock()
+				if dropBeforeWrite {
+					_ = c.Close()
+					return 0, io.EOF
+				}
 				if match {
 					c.streamsMu.Lock()
 					c.streams[binary.BigEndian.Uint16(header[2:4])] = true
@@ -111,14 +150,14 @@ func (c *nativeCQLFaultConn) Write(data []byte) (int, error) {
 	}
 	return c.Conn.Write(data)
 }
-func (c *nativeCQLFaultConn) Read(data []byte) (int, error) {
+func (c *cqlFaultConn) Read(data []byte) (int, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 	if len(data) == 0 {
 		return 0, nil
 	}
 	if len(c.readPending) == 0 {
-		frame, err := nativeCQLReadFrame(c.Conn)
+		frame, err := cqlReadFrame(c.Conn)
 		if err != nil {
 			return 0, err
 		}
@@ -129,7 +168,7 @@ func (c *nativeCQLFaultConn) Read(data []byte) (int, error) {
 		c.streamsMu.Unlock()
 		if matched && frame.header[4] == 8 && frame.header[1] == 0 && len(frame.body) >= 4 && binary.BigEndian.Uint32(frame.body[:4]) == 5 {
 			c.fault.mu.Lock()
-			drop := !c.fault.faulted
+			drop := !c.fault.faulted && !c.fault.observeOnly
 			if drop {
 				c.fault.faulted = true
 				c.fault.droppedOn = c.address
@@ -150,22 +189,31 @@ func (c *nativeCQLFaultConn) Read(data []byte) (int, error) {
 	return n, nil
 }
 
-type nativeCQLRoutes struct {
+// CQLRoutes permits only the two owned loopback endpoints and can close a
+// selected caller route without affecting either server.
+type CQLRoutes struct {
 	mu          sync.Mutex
 	allowed     map[string]string
 	blocked     map[string]bool
 	connections map[string][]net.Conn
-	fault       *nativeCQLFault
+	fault       *CQLFault
 }
 
-func nativeCQLNewRoutes(addresses []string) *nativeCQLRoutes {
-	r := &nativeCQLRoutes{allowed: make(map[string]string), blocked: make(map[string]bool), connections: make(map[string][]net.Conn)}
-	for _, address := range addresses {
+// NewCQLRoutes validates the owned endpoints before creating a socket wrapper.
+func NewCQLRoutes(addresses []string, fault *CQLFault) (*CQLRoutes, error) {
+	allowed, err := CassandraAddresses(strings.Join(addresses, ","), "1")
+	if err != nil || len(allowed) != 2 {
+		return nil, errors.New("CQL fault routes require two distinct owned loopback endpoints")
+	}
+	r := &CQLRoutes{allowed: make(map[string]string), blocked: make(map[string]bool), connections: make(map[string][]net.Conn), fault: fault}
+	for _, address := range allowed {
 		r.allowed[address] = address
 	}
-	return r
+	return r, nil
 }
-func (r *nativeCQLRoutes) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+
+// DialContext opens only an admitted endpoint and attaches the scoped wire fault.
+func (r *CQLRoutes) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	r.mu.Lock()
 	target, allowed := r.allowed[address]
 	blocked := r.blocked[address]
@@ -178,7 +226,7 @@ func (r *nativeCQLRoutes) DialContext(ctx context.Context, network, address stri
 		return nil, err
 	}
 	if r.fault != nil {
-		c = &nativeCQLFaultConn{Conn: c, address: address, fault: r.fault, streams: make(map[uint16]bool)}
+		c = &cqlFaultConn{Conn: c, address: address, fault: r.fault, streams: make(map[uint16]bool)}
 	}
 	r.mu.Lock()
 	if r.blocked[address] {
@@ -190,7 +238,9 @@ func (r *nativeCQLRoutes) DialContext(ctx context.Context, network, address stri
 	r.mu.Unlock()
 	return c, nil
 }
-func (r *nativeCQLRoutes) block(address string) {
+
+// Block closes this caller's connections to one endpoint and refuses reconnects.
+func (r *CQLRoutes) Block(address string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.blocked[address] = true

@@ -55,6 +55,16 @@ func fromCompiled(parsed cqlschema.Statement) Statement {
 	return Statement{Kind: Kind(parsed.Kind), Name: parsed.Name, Columns: columns, PartitionKey: parsed.PartitionKey, ClusteringKey: parsed.ClusteringKey, CQL: parsed.CQL}
 }
 
+func toCompiled(st Statement) cqlschema.Statement {
+	columns := make([]cqlschema.Column, len(st.Columns))
+	for i, column := range st.Columns {
+		columns[i] = cqlschema.Column(column)
+	}
+	if st.Columns == nil {
+		columns = nil
+	}
+	return cqlschema.Statement{Kind: cqlschema.Kind(st.Kind), Name: st.Name, Columns: columns, PartitionKey: st.PartitionKey, ClusteringKey: st.ClusteringKey, CQL: st.CQL}
+}
 func validateKeys(out Statement) bool {
 	columns := make([]cqlschema.Column, len(out.Columns))
 	for i, column := range out.Columns {

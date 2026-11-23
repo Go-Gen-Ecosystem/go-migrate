@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package cassandra
+package cqlrunner
 
 import (
 	"context"
@@ -11,23 +11,23 @@ import (
 )
 
 type cqlJournal struct {
-	session             *gocql.Session
+	backend             Backend
 	keyspace, tableName string
 }
 
 func (s *cqlJournal) table(ctx context.Context) (string, bool, error) {
-	return inspectJournalTable(ctx, s.session, s.keyspace)
+	return s.backend.ControlTable(ctx)
 }
 
 func (s *cqlJournal) query(cql string, args ...any) (*gocql.Query, error) {
 	// Metadata attestation visits every host. Keep the single control partition
 	// on one deterministic coordinator to avoid gratuitous Paxos ballot handoff
 	// between driver-balanced reads and LWTs; SERIAL/ALL still supplies safety.
-	routes, err := (sessionMetadata{session: s.session}).routes()
+	query, err := s.backend.Query(cql, args...)
 	if err != nil {
 		return nil, err
 	}
-	return configureJournalQuery(s.session.Query(cql, args...), routes[0].ID), nil
+	return configureJournalQuery(query, query.GetHostID()), nil
 }
 
 func configureJournalQuery(query *gocql.Query, host string) *gocql.Query {

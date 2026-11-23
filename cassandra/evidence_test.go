@@ -13,6 +13,7 @@ import (
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlrunner"
 )
 
 func tableFixture(t *testing.T) (*fixtureMetadata, targetSnapshot, Statement) {
@@ -179,7 +180,7 @@ func TestTableObservationRejectsStaleOrOmittedTarget(t *testing.T) {
 
 func TestQualifiedDDLUsesOnlyCanonicalChosenKeyspaceAndID(t *testing.T) {
 	_, _, st := tableFixture(t)
-	qualified, err := qualifiedDDL("MixedSpace", st, metadataTable)
+	qualified, err := cqlrunner.QualifiedDDL("MixedSpace", toCompiled(st), metadataTable)
 	if err != nil || !strings.HasPrefix(qualified, `CREATE TABLE "MixedSpace"."Events" (`) || !strings.HasSuffix(qualified, " WITH ID = "+metadataTable) || strings.Contains(qualified, "USE ") {
 		t.Fatalf("unsafe qualifiedCREATE: %s %v", qualified, err)
 	}
@@ -187,7 +188,7 @@ func TestQualifiedDDLUsesOnlyCanonicalChosenKeyspaceAndID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actual, err := qualifiedDDL("MixedSpace", down, ""); err != nil || actual != `DROP TABLE "MixedSpace"."Events"` {
+	if actual, err := cqlrunner.QualifiedDDL("MixedSpace", toCompiled(down), ""); err != nil || actual != `DROP TABLE "MixedSpace"."Events"` {
 		t.Fatalf("wrong qualifiedDROP=%s %v", actual, err)
 	}
 	for _, tc := range []struct {
@@ -197,14 +198,14 @@ func TestQualifiedDDLUsesOnlyCanonicalChosenKeyspaceAndID(t *testing.T) {
 	}{
 		{"system", st, metadataTable}, {"unsafe.keyspace", st, metadataTable}, {"app", st, ""}, {"app", down, metadataTable},
 	} {
-		if _, err := qualifiedDDL(tc.keyspace, tc.statement, tc.id); !errors.Is(err, migrate.ErrInvalidArgument) {
+		if _, err := cqlrunner.QualifiedDDL(tc.keyspace, toCompiled(tc.statement), tc.id); !errors.Is(err, migrate.ErrInvalidArgument) {
 			t.Fatalf("unsafe DDL input accepted: %v", err)
 		}
 	}
 	mutated := st
 	mutated.Columns = slices.Clone(st.Columns)
 	mutated.Columns[0].Type = "text"
-	if _, err := qualifiedDDL("app", mutated, metadataTable); err == nil {
+	if _, err := cqlrunner.QualifiedDDL("app", toCompiled(mutated), metadataTable); err == nil {
 		t.Fatal("modified typed schema bypassed canonical text check")
 	}
 	if _, _, err := inspectJournalTable(t.Context(), nil, "app"); !errors.Is(err, migrate.ErrInvalidArgument) {

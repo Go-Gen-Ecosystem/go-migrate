@@ -9,10 +9,9 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"unicode/utf8"
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
-	"github.com/go-gen-ecosystem/go-migrate/internal/cqlschema"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqldescribe"
 )
 
 var errRuntimeTableAbsent = errors.New("runtime table is absent")
@@ -25,11 +24,11 @@ func tableDescribeQuery(keyspace, name string) string {
 // runtime absence. Syntax, permission, missing-keyspace and transport errors do
 // not. Never retain or return the server's text.
 func missingDescribedTable(query string, err error) bool {
-	tokens, ok := descriptorTokens(query)
-	if !ok || len(tokens) != 7 || tokens[0].text != "DESCRIBE" || tokens[1].text != "TABLE" || tokens[3].text != "." || tokens[5].text != "WITH" || tokens[6].text != "INTERNALS" {
+	tokens, ok := cqldescribe.Tokenize(query)
+	if !ok || len(tokens) != 7 || tokens[0].Text != "DESCRIBE" || tokens[1].Text != "TABLE" || tokens[3].Text != "." || tokens[5].Text != "WITH" || tokens[6].Text != "INTERNALS" {
 		return false
 	}
-	return missingTableError(err, tokens[2].text, tokens[4].text)
+	return missingTableError(err, tokens[2].Text, tokens[4].Text)
 }
 
 func missingTableError(err error, keyspace, name string) bool {
@@ -55,82 +54,13 @@ func verifyRuntimeTable(ctx context.Context, reader metadataReader, host, keyspa
 	return nil
 }
 
-const maxDescriptorBytes = 128 << 10
-
-// DESCRIBE reads the coordinator's live schema objects, unlike system_schema.
-// Parse its bounded structure, keeping quoted literals opaque: text inside a
-// comment or an option value must never masquerade as UUID/column evidence.
-type descriptorToken struct {
-	text       string
-	kind       byte // w: word/number, i: quoted identifier, s: string, p: punctuation
-	start, end int
-}
-
-func descriptorTokens(text string) ([]descriptorToken, bool) {
-	if len(text) == 0 || len(text) > maxDescriptorBytes || !utf8.ValidString(text) {
-		return nil, false
-	}
-	var tokens []descriptorToken
-	for i := 0; i < len(text); {
-		if strings.ContainsRune(" \r\n\t\f", rune(text[i])) {
-			i++
-			continue
-		}
-		start := i
-		switch {
-		case text[i] == '\'' || text[i] == '"':
-			mark := text[i]
-			i++
-			var value strings.Builder
-			closed := false
-			for i < len(text) {
-				if text[i] == mark {
-					i++
-					if i < len(text) && text[i] == mark {
-						value.WriteByte(mark)
-						i++
-						continue
-					}
-					closed = true
-					break
-				}
-				value.WriteByte(text[i])
-				i++
-			}
-			if !closed {
-				return nil, false
-			}
-			kind := byte('s')
-			if mark == '"' {
-				kind = 'i'
-			}
-			tokens = append(tokens, descriptorToken{value.String(), kind, start, i})
-		case strings.ContainsRune("().,;={}:[]", rune(text[i])):
-			i++
-			tokens = append(tokens, descriptorToken{text[start:i], 'p', start, i})
-		default:
-			for i < len(text) && (cqlschema.NameByte(text[i]) || text[i] == '-') {
-				i++
-			}
-			if i == start {
-				return nil, false
-			}
-			tokens = append(tokens, descriptorToken{text[start:i], 'w', start, i})
-		}
-		if len(tokens) > 16384 {
-			return nil, false
-		}
-	}
-	return tokens, true
-}
-
 func descriptorRow(rows []map[string]any, keyspace, kind, name string) (string, bool) {
 	if len(rows) != 1 {
 		return "", false
 	}
 	row := rows[0]
 	text, ok := row["create_statement"].(string)
-	return text, ok && len(text) <= maxDescriptorBytes && descriptorName(row["keyspace_name"], keyspace) && row["type"] == kind && descriptorName(row["name"], name)
+	return text, ok && len(text) <= cqldescribe.MaxBytes && descriptorName(row["keyspace_name"], keyspace) && row["type"] == kind && descriptorName(row["name"], name)
 }
 
 func descriptorName(raw any, want string) bool {
@@ -138,75 +68,50 @@ func descriptorName(raw any, want string) bool {
 	return ok && (value == want || value == quote(want))
 }
 
-type descriptorParser struct {
-	tokens []descriptorToken
-	pos    int
-}
-
-func (p *descriptorParser) take(text string) bool {
-	if p.pos >= len(p.tokens) || p.tokens[p.pos].kind == 's' || p.tokens[p.pos].kind == 'i' || !strings.EqualFold(p.tokens[p.pos].text, text) {
-		return false
-	}
-	p.pos++
-	return true
-}
-func (p *descriptorParser) identifier(want string) bool {
-	if p.pos >= len(p.tokens) {
-		return false
-	}
-	token := p.tokens[p.pos]
-	if token.kind != 'i' && token.kind != 'w' || token.kind == 'w' && strings.ToLower(token.text) != want || token.kind == 'i' && token.text != want {
-		return false
-	}
-	p.pos++
-	return true
-}
-func (p *descriptorParser) done() bool { p.take(";"); return p.pos == len(p.tokens) }
-
 func runtimeKeyspaceMatches(text, name string, replication map[string]string) bool {
-	tokens, ok := descriptorTokens(text)
+	tokens, ok := cqldescribe.Tokenize(text)
 	if !ok {
 		return false
 	}
-	p := descriptorParser{tokens: tokens}
-	if !p.take("CREATE") || !p.take("KEYSPACE") || !p.identifier(name) || !p.take("WITH") {
+	p := cqldescribe.Parser{Tokens: tokens}
+	if !p.Take("CREATE") || !p.Take("KEYSPACE") || !p.Identifier(name) || !p.Take("WITH") {
 		return false
 	}
 	seen := map[string]bool{}
 	for {
-		if p.pos >= len(tokens) {
+		if p.Pos >= len(tokens) {
 			return false
 		}
-		key := strings.ToLower(tokens[p.pos].text)
-		if tokens[p.pos].kind != 'w' || seen[key] {
+		key := strings.ToLower(tokens[p.Pos].Text)
+		if tokens[p.Pos].Kind != 'w' || seen[key] {
 			return false
 		}
 		seen[key] = true
-		p.pos++
-		if !p.take("=") {
+		p.Pos++
+		if !p.Take("=") {
 			return false
 		}
 		switch key {
 		case "replication":
-			if !p.take("{") {
+			if !p.Take("{") {
 				return false
 			}
 			values := map[string]string{}
 			for {
-				if p.pos >= len(tokens) || tokens[p.pos].kind != 's' {
+				if p.Pos >= len(tokens) || tokens[p.Pos].Kind != 's' {
 					return false
 				}
-				key := tokens[p.pos].text
-				p.pos++
-				if _, exists := values[key]; exists || !p.take(":") || p.pos >= len(tokens) || tokens[p.pos].kind != 's' {
+				key := tokens[p.Pos].Text
+				p.Pos++
+				if _, exists := values[key]; exists || !p.Take(":") || p.Pos >= len(tokens) || tokens[p.Pos].Kind != 's' {
 					return false
 				}
-				values[key] = tokens[p.pos].text
-				p.pos++
-				if p.take("}") {
+				values[key] = tokens[p.Pos].Text
+				p.Pos++
+				if p.Take("}") {
 					break
 				}
-				if !p.take(",") {
+				if !p.Take(",") {
 					return false
 				}
 			}
@@ -217,165 +122,102 @@ func runtimeKeyspaceMatches(text, name string, replication map[string]string) bo
 				return false
 			}
 		case "durable_writes":
-			if !p.take("true") {
+			if !p.Take("true") {
 				return false
 			}
 		default:
 			return false
 		}
-		if !p.take("AND") {
+		if !p.Take("AND") {
 			break
 		}
 	}
-	return seen["replication"] && seen["durable_writes"] && p.done()
+	return seen["replication"] && seen["durable_writes"] && p.Done()
 }
 
 func runtimeTableMatches(text, keyspace string, table tableEvidence) bool {
-	tokens, ok := descriptorTokens(text)
+	body, p, ok := cqldescribe.TableBody(text, keyspace, table.Name)
 	if !ok {
 		return false
 	}
-	p := descriptorParser{tokens: tokens}
-	if !p.take("CREATE") || !p.take("TABLE") || !p.identifier(keyspace) || !p.take(".") || !p.identifier(table.Name) || p.pos >= len(tokens) {
-		return false
-	}
-	start := tokens[p.pos].start
-	if !p.take("(") {
-		return false
-	}
-	depth := 1
-	for p.pos < len(tokens) && depth > 0 {
-		switch {
-		case p.take("("):
-			depth++
-		case p.take(")"):
-			depth--
-		default:
-			p.pos++
-		}
-	}
-	if depth != 0 {
-		return false
-	}
-	end := tokens[p.pos-1].end
+	tokens := p.Tokens
 	// Reuse the production closed table grammar for columns and ordered keys.
 	// The protected journal uses the same grammar with a temporary safe name.
-	compiled, err := compileStatement([]byte("CREATE TABLE \"runtime_table\" " + text[start:end]))
+	compiled, err := compileStatement([]byte("CREATE TABLE \"runtime_table\" " + body))
 	if err != nil {
 		return false
 	}
 	compiled.Name = table.Name
-	if !table.matches(compiled) || !p.take("WITH") {
+	if !table.matches(compiled) || !p.Take("WITH") {
 		return false
 	}
 	seen := map[string]bool{}
 	for {
-		if p.pos >= len(tokens) || tokens[p.pos].kind != 'w' {
+		if p.Pos >= len(tokens) || tokens[p.Pos].Kind != 'w' {
 			return false
 		}
-		key := strings.ToLower(tokens[p.pos].text)
-		p.pos++
+		key := strings.ToLower(tokens[p.Pos].Text)
+		p.Pos++
 		if seen[key] {
 			return false
 		}
 		seen[key] = true
 		if key == "clustering" {
-			if !p.take("ORDER") || !p.take("BY") || !p.take("(") {
+			if !p.Take("ORDER") || !p.Take("BY") || !p.Take("(") {
 				return false
 			}
 			for i, name := range compiled.ClusteringKey {
-				if i > 0 && !p.take(",") {
+				if i > 0 && !p.Take(",") {
 					return false
 				}
-				if !p.identifier(name) || !p.take("ASC") {
+				if !p.Identifier(name) || !p.Take("ASC") {
 					return false
 				}
 			}
-			if len(compiled.ClusteringKey) == 0 || !p.take(")") {
+			if len(compiled.ClusteringKey) == 0 || !p.Take(")") {
 				return false
 			}
 		} else {
-			if !p.take("=") {
+			if !p.Take("=") {
 				return false
 			}
-			start := p.pos
-			if !p.optionValue() {
+			start := p.Pos
+			if !p.OptionValue() {
 				return false
 			}
-			value := tokens[start:p.pos]
+			value := tokens[start:p.Pos]
 			switch key {
 			case "id":
-				if !singleDescriptorToken(value, 'w', table.ID) {
+				if !cqldescribe.SingleToken(value, 'w', table.ID) {
 					return false
 				}
 			case "default_time_to_live":
-				if !singleDescriptorToken(value, 'w', "0") {
+				if !cqldescribe.SingleToken(value, 'w', "0") {
 					return false
 				}
 			case "gc_grace_seconds":
-				if !singleDescriptorToken(value, 'w', "864000") {
+				if !cqldescribe.SingleToken(value, 'w', "864000") {
 					return false
 				}
 			case "cdc":
-				if !singleDescriptorToken(value, 'w', "false") {
+				if !cqldescribe.SingleToken(value, 'w', "false") {
 					return false
 				}
 			case "comment":
-				if !singleDescriptorToken(value, 's', "") {
+				if !cqldescribe.SingleToken(value, 's', "") {
 					return false
 				}
 			case "extensions":
-				if len(value) != 2 || !singleDescriptorToken(value[:1], 'p', "{") || !singleDescriptorToken(value[1:], 'p', "}") {
+				if len(value) != 2 || !cqldescribe.SingleToken(value[:1], 'p', "{") || !cqldescribe.SingleToken(value[1:], 'p', "}") {
 					return false
 				}
 			}
 		}
-		if !p.take("AND") {
+		if !p.Take("AND") {
 			break
 		}
 	}
-	return seen["id"] && seen["default_time_to_live"] && seen["gc_grace_seconds"] && seen["cdc"] && seen["comment"] && seen["extensions"] && (len(compiled.ClusteringKey) == 0 || seen["clustering"]) && p.done()
-}
-
-func singleDescriptorToken(tokens []descriptorToken, kind byte, text string) bool {
-	return len(tokens) == 1 && tokens[0].kind == kind && tokens[0].text == text
-}
-
-// Values are structurally consumed, never searched for keywords. This accepts
-// server-rendered scalar/map/list options without interpreting their contents.
-func (p *descriptorParser) optionValue() bool {
-	if p.pos >= len(p.tokens) {
-		return false
-	}
-	start := p.pos
-	var stack []string
-	for p.pos < len(p.tokens) {
-		t := p.tokens[p.pos]
-		if len(stack) == 0 && (t.kind == 'p' && t.text == ";" || t.kind == 'w' && strings.EqualFold(t.text, "AND")) {
-			break
-		}
-		if t.kind == 'p' {
-			switch t.text {
-			case "{":
-				stack = append(stack, "}")
-			case "[":
-				stack = append(stack, "]")
-			case "}", "]":
-				if len(stack) == 0 || stack[len(stack)-1] != t.text {
-					return false
-				}
-				stack = stack[:len(stack)-1]
-			case ".", ":", ",":
-			default:
-				return false
-			}
-		}
-		p.pos++
-		if len(stack) > 16 {
-			return false
-		}
-	}
-	return p.pos > start && len(stack) == 0
+	return seen["id"] && seen["default_time_to_live"] && seen["gc_grace_seconds"] && seen["cdc"] && seen["comment"] && seen["extensions"] && (len(compiled.ClusteringKey) == 0 || seen["clustering"]) && p.Done()
 }
 
 func keyspaceDescribeQuery(keyspace string) string {

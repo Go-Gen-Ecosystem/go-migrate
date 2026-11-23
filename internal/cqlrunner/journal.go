@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package cassandra
+package cqlrunner
 
 import (
 	"bytes"
@@ -26,9 +26,9 @@ import (
 
 // ErrControlState means the protected journal is missing, incompatible or corrupt.
 // An existing table with no genesis row is never automatically reinitialized.
-var ErrControlState = errors.New("the Cassandra migration control state is unavailable or inconsistent")
+var ErrControlState = errors.New("the CQL migration control state is unavailable or inconsistent")
 
-var errGenesisMissing = errors.New("the Cassandra journal genesis row is absent")
+var errGenesisMissing = errors.New("the CQL journal genesis row is absent")
 
 const (
 	journalTableName  = "gomigrate_history"
@@ -59,7 +59,7 @@ type journalState struct {
 }
 
 // The storage seam preserves the exact production consistency/transaction path
-// while allowing deterministic default tests without a Cassandra process.
+// while allowing deterministic default tests without a database process.
 type journalStore interface {
 	table(context.Context) (string, bool, error)
 	create(context.Context, string) error
@@ -76,11 +76,11 @@ type journal struct {
 	store    journalStore
 }
 
-func newJournal(session *gocql.Session, keyspace string) (*journal, error) {
-	if session == nil || !validKeyspace(keyspace) {
+func newJournal(backend Backend, keyspace string) (*journal, error) {
+	if backend == nil || !validKeyspace(keyspace) {
 		return nil, migrate.ErrInvalidArgument
 	}
-	return &journal{keyspace: keyspace, store: &cqlJournal{session: session, keyspace: keyspace, tableName: quote(keyspace) + "." + quote(journalTableName)}}, nil
+	return &journal{keyspace: keyspace, store: &cqlJournal{backend: backend, keyspace: keyspace, tableName: quote(keyspace) + "." + quote(journalTableName)}}, nil
 }
 
 func (j *journal) valid(ctx context.Context, target string) error {

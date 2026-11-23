@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package cassandra
+package cqlrunner
 
 import (
 	"crypto/sha256"
@@ -30,12 +30,12 @@ type selection struct {
 	beforeID         string
 }
 
-func executionCatalog(c *Catalog) (string, error) {
+func executionCatalog(c *catalog, domain string) (string, error) {
 	if c == nil {
 		return "", migrate.ErrInvalidArgument
 	}
 	h := sha256.New()
-	hashFields(h, "go-migrate/cassandra/catalog/v1")
+	hashFields(h, "go-migrate/"+domain+"/catalog/v1")
 	names := make(map[string]struct{}, len(c.migrations))
 	for _, m := range c.migrations {
 		pair := c.statements[m.Version]
@@ -51,7 +51,7 @@ func executionCatalog(c *Catalog) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func selectMigration(c *Catalog, state journalState, dir migrate.Direction) (selection, error) {
+func selectMigration(c *catalog, state journalState, dir migrate.Direction) (selection, error) {
 	if dir != migrate.Up && dir != migrate.Down {
 		return selection{}, migrate.ErrInvalidArgument
 	}
@@ -85,7 +85,7 @@ func selectMigration(c *Catalog, state journalState, dir migrate.Direction) (sel
 	return s, nil
 }
 
-func verifyCatalogHistory(c *Catalog, state journalState) error {
+func verifyCatalogHistory(c *catalog, state journalState) error {
 	for i, applied := range state.Applied {
 		if i >= len(c.migrations) || source.Compare(c.migrations[i].Version, applied.Version) > 0 {
 			return migrate.ErrMissingMigration
@@ -133,8 +133,8 @@ func hashPlan(fields ...string) [sha256.Size]byte {
 	return result
 }
 
-func tableIDForPlan(target, catalog string, state journalState, version string) string {
-	sum := hashPlan("go-migrate/cassandra/table/v1", target, catalog, state.Identity, strconv.FormatInt(state.Revision, 10), version)
+func tableIDForPlan(domain, target, catalog string, state journalState, version string) string {
+	sum := hashPlan("go-migrate/"+domain+"/table/v1", target, catalog, state.Identity, strconv.FormatInt(state.Revision, 10), version)
 	var id gocql.UUID
 	copy(id[:], sum[:])
 	id[6] = (id[6] & 0x0f) | 0x80 // RFC 9562 application-defined version 8.
@@ -142,7 +142,7 @@ func tableIDForPlan(target, catalog string, state journalState, version string) 
 	return id.String()
 }
 
-func approvedPlan(p Plan, state journalState, target, catalog, beforeID, beforeFingerprint string) string {
-	digest := hashPlan("go-migrate/cassandra/plan/v1", target, catalog, state.Identity, strconv.FormatInt(state.Revision, 10), p.Direction.String(), p.Version, p.Checksum, p.CQL, beforeID, beforeFingerprint)
+func approvedPlan(domain string, p Plan, state journalState, target, catalog, beforeID, beforeFingerprint string) string {
+	digest := hashPlan("go-migrate/"+domain+"/plan/v1", target, catalog, state.Identity, strconv.FormatInt(state.Revision, 10), p.Direction.String(), p.Version, p.Checksum, p.CQL, beforeID, beforeFingerprint)
 	return hex.EncodeToString(digest[:])
 }

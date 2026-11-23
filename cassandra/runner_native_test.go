@@ -74,7 +74,16 @@ func (f runnerCQLFixture) keyspaceRF(t *testing.T, replicas int) string {
 	return testfixture.CassandraKeyspace(t, f.nodes, f.ids, "gm_cql_runner_", replicas, runnerCQLTable, "gomigrate_history")
 }
 
-func runnerCQLSession(t *testing.T, f runnerCQLFixture, keyspace string, routes *nativeCQLRoutes) *gocql.Session {
+func runnerCQLRoutes(t *testing.T, addresses []string, fault *testfixture.CQLFault) *testfixture.CQLRoutes {
+	t.Helper()
+	routes, err := testfixture.NewCQLRoutes(addresses, fault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return routes
+}
+
+func runnerCQLSession(t *testing.T, f runnerCQLFixture, keyspace string, routes *testfixture.CQLRoutes) *gocql.Session {
 	t.Helper()
 	var dialer gocql.Dialer
 	if routes != nil {
@@ -501,7 +510,7 @@ func TestCassandraRunnerNativeRejectsMissingClientPeer(t *testing.T) {
 	f := runnerCQLSetup(t)
 	keyspace := f.keyspace(t)
 	catalog := runnerCQLCatalog(t)
-	routes := nativeCQLNewRoutes(f.addresses)
+	routes := runnerCQLRoutes(t, f.addresses, nil)
 	s := runnerCQLSession(t, f, keyspace, routes)
 	r := runnerCQLOpen(t, s, keyspace, catalog)
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
@@ -515,7 +524,7 @@ func TestCassandraRunnerNativeRejectsMissingClientPeer(t *testing.T) {
 		t.Fatal("filtered one-node session certified complete real cluster")
 	}
 	t.Log("blocking only this caller's second-node TCP route; both server processes stay healthy")
-	routes.block(f.addresses[1])
+	routes.Block(f.addresses[1])
 	short, stop := context.WithTimeout(t.Context(), 4*time.Second)
 	_, err := r.Execute(short, migrate.Up, plan.ID)
 	stop()
@@ -532,16 +541,16 @@ func TestCassandraRunnerNativeRejectsMissingClientPeer(t *testing.T) {
 	}
 }
 
-func runnerCQLFaultExecute(t *testing.T, ctx context.Context, r *native.Runner, fault *nativeCQLFault, plan native.Plan) {
+func runnerCQLFaultExecute(t *testing.T, ctx context.Context, r *native.Runner, fault *testfixture.CQLFault, plan native.Plan) {
 	t.Helper()
-	fault.arm(plan.CQL)
+	fault.Arm(plan.CQL)
 	_, err := r.Execute(ctx, plan.Direction, plan.ID)
 	select {
-	case <-fault.hit:
+	case <-fault.Hit():
 	default:
 		t.Fatal("actual approved DDL SCHEMA_CHANGE success response was not intercepted")
 	}
-	if !errors.Is(err, migrate.ErrDirty) || !errors.Is(err, migrate.ErrCommitOutcomeUnknown) || fault.count() != 1 {
+	if !errors.Is(err, migrate.ErrDirty) || !errors.Is(err, migrate.ErrCommitOutcomeUnknown) || fault.Count() != 1 {
 		t.Fatal("lost successful DDL response was not one unknown dirty attempt")
 	}
 }
@@ -550,9 +559,8 @@ func TestCassandraRunnerNativeLostDDLResponseResumesWithoutReplay(t *testing.T) 
 	f := runnerCQLSetup(t)
 	keyspace := f.keyspace(t)
 	catalog := runnerCQLCatalog(t)
-	fault := &nativeCQLFault{}
-	routes := nativeCQLNewRoutes(f.addresses)
-	routes.fault = fault
+	fault := &testfixture.CQLFault{}
+	routes := runnerCQLRoutes(t, f.addresses, fault)
 	t.Logf("owned direct CQLv4 response fault owner=%s pid=%d endpoints=%v; no relay/server changes; cleanup=caller sessions close real sockets", t.Name(), os.Getpid(), f.addresses)
 	r := runnerCQLOpen(t, runnerCQLSession(t, f, keyspace, routes), keyspace, catalog)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -572,9 +580,7 @@ func TestCassandraRunnerNativeLostDDLResponseResumesWithoutReplay(t *testing.T) 
 		} else {
 			f.table(t, keyspace, false)
 		}
-		fault.mu.Lock()
-		droppedOn := fault.droppedOn
-		fault.mu.Unlock()
+		droppedOn := fault.DroppedOn()
 		coordinator := ""
 		for i, address := range f.addresses {
 			if address == droppedOn {
@@ -587,8 +593,7 @@ func TestCassandraRunnerNativeLostDDLResponseResumesWithoutReplay(t *testing.T) 
 		t.Logf("discarded actual successful %s SCHEMA_CHANGE: coordinator=%s endpoint=%s exact application UUID=%s dispatched QUERY count=1", direction, coordinator, droppedOn, originalID)
 		// Keep observing both fresh direct routes. The one-shot response fault has
 		// already fired, so any replay by recovery would increment the same counter.
-		recoveryRoutes := nativeCQLNewRoutes(f.addresses)
-		recoveryRoutes.fault = fault
+		recoveryRoutes := runnerCQLRoutes(t, f.addresses, fault)
 		recoverySession := runnerCQLSession(t, f, keyspace, recoveryRoutes)
 		journal, err := native.NewJournal(recoverySession, keyspace)
 		if err != nil {
@@ -630,7 +635,7 @@ func TestCassandraRunnerNativeLostDDLResponseResumesWithoutReplay(t *testing.T) 
 				t.Fatal("DROP recovery did not restore clean pending history")
 			}
 		}
-		if fault.count() != 1 {
+		if fault.Count() != 1 {
 			t.Fatal("source-free recovery replayed approved application DDL")
 		}
 	}

@@ -5,228 +5,168 @@ package cassandra
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"fmt"
 
 	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlrunner"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlschema"
 )
 
-// Runner executes one approved table migration at a time. A caller supplies
-// a cluster-aware session and remains responsible for its lifetime.
-type Runner struct {
-	control   *Journal
-	catalog   *Catalog
-	catalogID string
-}
+// ErrControlState means the protected journal is missing, incompatible or corrupt.
+// An existing table with no genesis row is never automatically reinitialized.
+var ErrControlState = errors.New("the Cassandra migration control state is unavailable or inconsistent")
 
-// NewRunner binds the immutable catalog to a keyspace. Online migrations
-// create one new table per version and can supply a matching DROP for Down.
-// Bootstrap is an explicit operator step. Construction does not dial or write.
+// Plan describes one reviewed native CQL change. An empty Version means there
+// is no pending Up. CQL contains the exact qualified command to dispatch.
+type Plan cqlrunner.Plan
+
+// ClaimStatus identifies a durable attempt and the expected physical table IDs.
+// BeforeID is populated for DROP; ExpectedID is populated for CREATE.
+type ClaimStatus cqlrunner.ClaimStatus
+
+// Runner executes approved single-table migrations using a durable LWT claim.
+// The caller owns the cluster-aware session and its lifetime.
+type Runner struct{ core *cqlrunner.Runner }
+
+// Journal supports explicit provisioning and source-free positive recovery.
+type Journal struct{ core *cqlrunner.Journal }
+
+// NewRunner binds the immutable catalog to a certified application keyspace.
+// Construction does not dial or write. Initialize is an explicit operator step.
 func NewRunner(session *gocql.Session, keyspace string, catalog *Catalog) (*Runner, error) {
-	id, err := executionCatalog(catalog)
-	if err != nil {
-		return nil, err
+	if session == nil || catalog == nil {
+		return nil, migrate.ErrInvalidArgument
 	}
-	control, err := NewJournal(session, keyspace)
+	core, err := cqlrunner.NewRunner(nativeBackend{session, keyspace}, keyspace, executionCatalog{catalog}, "cassandra")
 	if err != nil {
-		return nil, err
+		return nil, runnerError(err)
 	}
-	return &Runner{control: control, catalog: catalog, catalogID: id}, nil
+	return &Runner{core: core}, nil
 }
 
-func catalogScopeError(version string) error {
-	return fmt.Errorf("version %s must create a distinct application table and may provide its matching drop: %w", version, migrate.ErrInvalidArgument)
-}
-
-type prepared struct {
-	plan              Plan
-	state             journalState
-	target            targetSnapshot
-	selection         selection
-	newID             string
-	beforeFingerprint string
-}
-
-// Plan reads the frozen membership, journal and current table from Cassandra.
-// The approval covers both catalog directions and the current control revision.
-func (r *Runner) Plan(ctx context.Context, dir migrate.Direction) (Plan, error) {
-	p, err := r.prepare(ctx, dir)
-	return p.plan, err
-}
-
-func (r *Runner) prepare(ctx context.Context, dir migrate.Direction) (prepared, error) {
-	if r == nil || r.control == nil || r.catalog == nil || ctx == nil || dir != migrate.Up && dir != migrate.Down {
-		return prepared{}, migrate.ErrInvalidArgument
+// NewJournal opens the control API without requiring a local catalog.
+func NewJournal(session *gocql.Session, keyspace string) (*Journal, error) {
+	if session == nil {
+		return nil, migrate.ErrInvalidArgument
 	}
-	t, state, err := r.control.snapshot(ctx)
+	core, err := cqlrunner.NewJournal(nativeBackend{session, keyspace}, keyspace)
 	if err != nil {
-		return prepared{}, errors.Join(migrate.ErrApprovalTarget, err)
+		return nil, runnerError(err)
 	}
-	choice, err := selectMigration(r.catalog, state, dir)
-	if err != nil {
-		return prepared{}, err
-	}
-	var evidence tableEvidence
-	if choice.file.Version != "" {
-		evidence, err = inspectTable(ctx, r.control.session, t, choice.selected.Name)
-		if err != nil {
-			return prepared{}, err
-		}
-	}
-	return r.review(dir, t, state, choice, evidence)
+	return &Journal{core: core}, nil
 }
-
-func (r *Runner) review(dir migrate.Direction, t targetSnapshot, state journalState, choice selection, evidence tableEvidence) (prepared, error) {
-	p := prepared{plan: Plan{Direction: dir}, target: t, state: state, selection: choice, beforeFingerprint: evidence.Fingerprint}
-	m := choice.file
-	if m.Version != "" {
-		if err := checkStartingTable(choice, evidence); err != nil {
-			return prepared{}, err
-		}
-		p.plan.Version, p.plan.Description, p.plan.Checksum = m.Version, m.Description, m.Checksum
-		p.plan.Source = m.UpFile
-		if dir == migrate.Down {
-			p.plan.Source = m.DownFile
-		} else {
-			p.newID = tableIDForPlan(t.Identity, r.catalogID, state, m.Version)
-		}
-		command, err := qualifiedDDL(r.control.keyspace, choice.selected, p.newID)
-		if err != nil {
-			return prepared{}, err
-		}
-		p.plan.CQL = command
-	}
-	p.plan.ID = approvedPlan(p.plan, state, t.Identity, r.catalogID, evidence.ID, evidence.Fingerprint)
-	return p, nil
-}
-
-func checkStartingTable(s selection, e tableEvidence) error {
-	if s.selected.Kind == CreateTable {
-		if e.ID != "" {
-			return fmt.Errorf("table already exists: %w", migrate.ErrPlanChanged)
-		}
-		return nil
-	}
-	if s.beforeID == "" || e.ID != s.beforeID || !e.matches(s.create) {
-		return fmt.Errorf("table identity or definition differs from the applied migration: %w", migrate.ErrPlanChanged)
-	}
-	return nil
-}
-
-// Execute refreshes the plan, reserves the next revision with a lightweight
-// transaction, and sends the approved DDL once. After a lost reply an operator
-// can inspect the claim and reconcile it from the recorded physical evidence.
-func (r *Runner) Execute(ctx context.Context, dir migrate.Direction, expectedPlanID string) (Plan, error) {
-	if r == nil || r.control == nil || ctx == nil || dir != migrate.Up && dir != migrate.Down {
-		return Plan{}, migrate.ErrInvalidArgument
-	}
-	if !journalHash.MatchString(expectedPlanID) {
-		return Plan{}, migrate.ErrPlanChanged
-	}
-	p, err := r.prepare(ctx, dir)
-	if err != nil {
-		if errors.Is(err, migrate.ErrNotEnoughApplied) || errors.Is(err, migrate.ErrIrreversible) {
-			return Plan{}, errors.Join(migrate.ErrPlanChanged, err)
-		}
-		return Plan{}, err
-	}
-	if p.plan.ID != expectedPlanID {
-		return Plan{}, migrate.ErrPlanChanged
-	}
-	if p.plan.Version == "" {
-		return p.plan, nil
-	}
-
-	var token [16]byte
-	if _, err = rand.Read(token[:]); err != nil {
-		return Plan{}, err
-	}
-	claim := journalClaim{Token: hex.EncodeToString(token[:]), Version: p.plan.Version, Checksum: p.plan.Checksum, Direction: dir.String(),
-		Target: p.target.Identity, BeforeID: p.selection.beforeID, ExpectedID: p.newID, Statement: p.selection.selected}
-	reserved, err := r.control.store.claim(ctx, p.state, claim)
-	if err != nil {
-		return Plan{}, err
-	}
-	// Recheck the physical target after winning the claim. Any uncertainty
-	// leaves the recorded claim available to operators and bars further plans.
-	current, err := readTarget(ctx, r.control.session, r.control.keyspace)
-	if err != nil {
-		return Plan{}, unresolved(err)
-	}
-	if current.Identity != claim.Target {
-		return Plan{}, unresolved(migrate.ErrPlanChanged)
-	}
-	e, err := inspectTable(ctx, r.control.session, current, claim.Statement.Name)
-	if err != nil {
-		return Plan{}, unresolved(err)
-	}
-	if err = checkStartingTable(p.selection, e); err != nil {
-		return Plan{}, unresolved(err)
-	}
-	if e.Fingerprint != p.beforeFingerprint {
-		return Plan{}, unresolved(migrate.ErrPlanChanged)
-	}
-	q := r.control.session.Query(p.plan.CQL).SetHostID(current.Nodes[0].ID).Idempotent(false).RetryPolicy(nil)
-	if err = q.ExecContext(ctx); err != nil {
-		// A native transport or coordinator error cannot establish whether the
-		// schema change was applied. Preserve the claim; never reissue DDL.
-		return Plan{}, unresolved(errors.Join(migrate.ErrCommitOutcomeUnknown, ctx.Err()))
-	}
-	if err = r.control.await(ctx, reserved); err != nil {
-		return Plan{}, err
-	}
-	return p.plan, nil
-}
-
-func (r *Runner) journal() *Journal {
+func (r *Runner) engine() *cqlrunner.Runner {
 	if r == nil {
 		return nil
 	}
-	return r.control
+	return r.core
+}
+func (j *Journal) engine() *cqlrunner.Journal {
+	if j == nil {
+		return nil
+	}
+	return j.core
+}
+
+// Plan reads the physical target, protected journal and selected table.
+func (r *Runner) Plan(ctx context.Context, dir migrate.Direction) (Plan, error) {
+	p, err := r.engine().Plan(ctx, dir)
+	return Plan(p), runnerError(err)
+}
+
+// Execute refreshes approval, reserves the journal, and dispatches DDL once.
+// An uncertain dispatch leaves the claim for inspection; it is never replayed.
+func (r *Runner) Execute(ctx context.Context, dir migrate.Direction, id string) (Plan, error) {
+	p, err := r.engine().Execute(ctx, dir, id)
+	return Plan(p), runnerError(err)
 }
 
 // Initialize provisions the protected control table and its genesis row.
-func (r *Runner) Initialize(ctx context.Context) error { return r.journal().Initialize(ctx) }
-
-// InspectClaim reads the pending durable attempt, if present.
-func (r *Runner) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
-	return r.journal().InspectClaim(ctx)
+func (r *Runner) Initialize(ctx context.Context) error {
+	return runnerError(r.engine().Initialize(ctx))
 }
 
-// Resume finalizes a proven outcome without sending application DDL.
-func (r *Runner) Resume(ctx context.Context) error { return r.journal().Resume(ctx) }
+// InspectClaim returns the pending durable attempt, if any.
+func (r *Runner) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
+	c, err := r.engine().InspectClaim(ctx)
+	return (*ClaimStatus)(c), runnerError(err)
+}
 
-// Status reports the verified catalog and durable journal. A migration with an
-// outstanding dispatch is marked failed until its physical outcome is proven.
+// Resume finalizes a proven physical outcome without sending application DDL.
+func (r *Runner) Resume(ctx context.Context) error { return runnerError(r.engine().Resume(ctx)) }
+
+// Status reports catalog history and marks an outstanding claim as failed.
 func (r *Runner) Status(ctx context.Context) (migrate.Status, error) {
-	if r == nil || r.catalog == nil {
-		return migrate.Status{}, migrate.ErrInvalidArgument
+	s, err := r.engine().Status(ctx)
+	return s, runnerError(err)
+}
+
+// Initialize creates the journal on a verified application keyspace.
+func (j *Journal) Initialize(ctx context.Context) error {
+	return runnerError(j.engine().Initialize(ctx))
+}
+
+// InspectClaim returns nil for an initialized target with no pending attempt.
+func (j *Journal) InspectClaim(ctx context.Context) (*ClaimStatus, error) {
+	c, err := j.engine().InspectClaim(ctx)
+	return (*ClaimStatus)(c), runnerError(err)
+}
+
+// Resume positively reconciles the recorded attempt without replaying DDL.
+func (j *Journal) Resume(ctx context.Context) error { return runnerError(j.engine().Resume(ctx)) }
+func runnerError(err error) error {
+	return cqlrunner.MapError(err, ErrControlState, ErrTopology, ErrEvidence)
+}
+func backendError(err error) error { return cqlrunner.MetadataError(err, ErrTopology, ErrEvidence) }
+
+type nativeBackend struct {
+	session  *gocql.Session
+	keyspace string
+}
+
+// This private adapter retains Cassandra's existing public type identities.
+type executionCatalog struct{ *Catalog }
+
+func (c executionCatalog) Migrations() []cqlschema.Migration {
+	rows := c.Catalog.Migrations()
+	out := make([]cqlschema.Migration, len(rows))
+	for i, m := range rows {
+		out[i] = cqlschema.Migration(m)
 	}
-	_, state, err := r.journal().snapshot(ctx)
+	return out
+}
+func (c executionCatalog) Statement(version string, dir migrate.Direction) (cqlschema.Statement, error) {
+	st, err := c.Catalog.Statement(version, dir)
+	return toCompiled(st), err
+}
+func (b nativeBackend) Target(ctx context.Context) (cqlrunner.Target, error) {
+	t, err := readTarget(ctx, b.session, b.keyspace)
+	return cqlrunner.Target{Identity: t.Identity, ControlScope: t.ControlScope, Proof: t}, backendError(err)
+}
+func (b nativeBackend) Table(ctx context.Context, target cqlrunner.Target, name string) (cqlrunner.Evidence, error) {
+	t, ok := target.Proof.(targetSnapshot)
+	if !ok || t.Identity != target.Identity || t.ControlScope != target.ControlScope {
+		return cqlrunner.Evidence{}, migrate.ErrApprovalTarget
+	}
+	e, err := inspectTable(ctx, b.session, t, name)
+	return cqlrunner.Evidence{ID: e.ID, Fingerprint: e.Fingerprint, Matches: func(st cqlschema.Statement) bool { return e.matches(fromCompiled(st)) }}, backendError(err)
+}
+func (b nativeBackend) ControlTable(ctx context.Context) (string, bool, error) {
+	id, exists, err := inspectJournalTable(ctx, b.session, b.keyspace)
+	return id, exists, backendError(err)
+}
+func (b nativeBackend) Query(cql string, args ...any) (*gocql.Query, error) {
+	routes, err := (sessionMetadata{b.session}).routes()
 	if err != nil {
-		return migrate.Status{}, err
+		return nil, backendError(err)
 	}
-	if err := verifyCatalogHistory(r.catalog, state); err != nil {
-		return migrate.Status{}, err
+	return b.session.Query(cql, args...).SetHostID(routes[0].ID), nil
+}
+func (b nativeBackend) Dispatch(ctx context.Context, target cqlrunner.Target, cql string) error {
+	t, ok := target.Proof.(targetSnapshot)
+	if !ok || len(t.Nodes) == 0 {
+		return migrate.ErrApprovalTarget
 	}
-	status := migrate.Status{Dirty: state.Claim != nil, Migrations: make([]migrate.Info, 0, len(r.catalog.migrations))}
-	if n := len(state.Applied); n > 0 {
-		status.Current = state.Applied[n-1].Version
-	}
-	for i, m := range r.catalog.migrations {
-		info := migrate.Info{Migration: migrate.Migration{Version: m.Version, Description: m.Description, Source: m.UpFile, Checksum: m.Checksum, Reversible: m.Reversible, NoTx: true}, State: migrate.StatePending}
-		switch {
-		case state.Claim != nil && state.Claim.Version == m.Version:
-			info.State = migrate.StateFailed
-		case i < len(state.Applied):
-			info.State = migrate.StateApplied
-		default:
-			status.Pending++
-		}
-		status.Migrations = append(status.Migrations, info)
-	}
-	return status, nil
+	return b.session.Query(cql).SetHostID(t.Nodes[0].ID).Idempotent(false).RetryPolicy(&gocql.SimpleRetryPolicy{NumRetries: 0}).SetSpeculativeExecutionPolicy(gocql.NonSpeculativeExecution{}).ExecContext(ctx)
 }

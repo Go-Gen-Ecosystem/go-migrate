@@ -684,7 +684,7 @@ Recovery issues no application DDL and also works through
 after reservation and before dispatch can leave a pending claim that requires
 operator investigation.
 
-## ScyllaDB 6.2 CQL catalogs
+## ScyllaDB 6.2 vnode table migrations
 
 Use `scylladb.ParseCatalog` to validate versioned table definitions offline
 and inspect their canonical CQL. For example, `1_events.up.cql` can contain
@@ -713,7 +713,20 @@ vnode keyspace using `NetworkTopologyStrategy` in a single datacenter.
 Each member must agree on the schema and Group 0 membership. The call reads
 metadata. Recreating a keyspace with the same name and replication settings
 on the same unchanged cluster can produce the same target fingerprint.
-Migration execution and history on ScyllaDB are pending.
+
+`scylladb.NewRunner(session, keyspace, catalog)` supports one new table per
+version and an optional matching `DROP TABLE`. Call `Initialize` once to
+provision the journal. Review the CQL returned by `Plan(ctx, migrate.Up)` and
+pass its `ID` to `Execute(ctx, migrate.Up, id)`. Execution reserves the change
+with a lightweight transaction before sending its DDL. Schedule other schema
+administration separately from the migration.
+
+After an interrupted run, `scylladb.NewJournal(session, keyspace)` lets an
+operator call `InspectClaim` and `Resume` without the original files. For a
+create, recovery checks that every member sees the expected table UUID and
+definition. For a drop, it checks that every member sees the table as absent.
+`Resume` only finalizes the journal. If the process stopped between reservation
+and dispatch, the claim stays pending for operator investigation.
 
 ## CockroachDB table catalogs
 

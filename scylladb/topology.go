@@ -51,6 +51,7 @@ type Member struct {
 // excluded from Identity so ordinary successful DDL preserves target identity.
 type Topology struct {
 	identity, keyspace string
+	schema             string
 	members            []Member
 	rf                 int
 }
@@ -114,6 +115,9 @@ func (r sessionReader) rows(ctx context.Context, host, query string, args ...any
 		rows = append(rows, row)
 	}
 	if err := iter.Close(); err != nil {
+		if ctx.Err() == nil && missingRuntimeTable(query, err) {
+			return nil, errTableAbsent
+		}
 		return nil, topologyFailure(ctx, err)
 	}
 	return rows, nil
@@ -210,7 +214,7 @@ func inspectKeyspace(ctx context.Context, reader topologyReader, keyspace string
 	if err := ctx.Err(); err != nil {
 		return Topology{}, err
 	}
-	out := Topology{keyspace: keyspace, rf: first.rf, members: make([]Member, len(views))}
+	out := Topology{keyspace: keyspace, schema: first.schema, rf: first.rf, members: make([]Member, len(views))}
 	fields := []string{"go-migrate/scylladb/vnode-target/v1", keyspace, first.cluster, first.group, first.dc, strconv.Itoa(first.rf), "durable=true"}
 	for i, v := range views {
 		out.members[i] = v.member

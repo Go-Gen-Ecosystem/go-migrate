@@ -7,7 +7,6 @@ package cassandra
 
 import (
 	"io/fs"
-	"regexp"
 	"slices"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
@@ -30,8 +29,6 @@ type Catalog struct {
 }
 
 type statementPair struct{ up, down Statement }
-
-var numericVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)*$`)
 
 // ParseCatalog loads <numeric/dotted-version>_<description>.up.cql and optional
 // exact-stem .down.cql pairs, recursively and in numeric order. Zero is valid.

@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package cassandra
+package cqlrunner
 
 import (
 	"context"
 	"errors"
 	"time"
 
-	gocql "github.com/apache/cassandra-gocql-driver/v2"
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 )
 
 type pendingError struct{ cause error }
 
 func (e *pendingError) Error() string {
-	const message = "Cassandra migration claim requires inspection"
+	const message = "CQL migration claim requires inspection"
 	if e.cause == nil {
 		return message
 	}
 	if errors.Is(e.cause, migrate.ErrCommitOutcomeUnknown) {
-		return "unknown Cassandra write outcome: inspect the recorded claim before recovery"
+		return "unknown CQL write outcome: inspect the recorded claim before recovery"
 	}
 	return message + ": " + e.cause.Error()
 }
@@ -30,21 +29,21 @@ func unresolved(cause error) error           { return &pendingError{cause: cause
 
 // Journal supports explicit provisioning and recovery using only the target.
 type Journal struct {
-	session  *gocql.Session
+	backend  Backend
 	keyspace string
 	store    *journal
 }
 
 // NewJournal opens the control API without a local catalog.
-func NewJournal(session *gocql.Session, keyspace string) (*Journal, error) {
-	store, err := newJournal(session, keyspace)
+func NewJournal(backend Backend, keyspace string) (*Journal, error) {
+	store, err := newJournal(backend, keyspace)
 	if err != nil {
 		return nil, err
 	}
-	return &Journal{session: session, keyspace: keyspace, store: store}, nil
+	return &Journal{backend: backend, keyspace: keyspace, store: store}, nil
 }
 func (j *Journal) valid(ctx context.Context) error {
-	if j == nil || j.session == nil || j.store == nil || ctx == nil {
+	if j == nil || j.backend == nil || j.store == nil || ctx == nil {
 		return migrate.ErrInvalidArgument
 	}
 	return ctx.Err()
@@ -55,7 +54,7 @@ func (j *Journal) Initialize(ctx context.Context) error {
 	if err := j.valid(ctx); err != nil {
 		return err
 	}
-	t, err := readTarget(ctx, j.session, j.keyspace)
+	t, err := j.backend.Target(ctx)
 	if err != nil {
 		return err
 	}
@@ -66,7 +65,7 @@ func (j *Journal) snapshot(ctx context.Context) (targetSnapshot, journalState, e
 	if err := j.valid(ctx); err != nil {
 		return targetSnapshot{}, journalState{}, err
 	}
-	t, err := readTarget(ctx, j.session, j.keyspace)
+	t, err := j.backend.Target(ctx)
 	if err != nil {
 		return targetSnapshot{}, journalState{}, err
 	}
@@ -109,7 +108,7 @@ func (j *Journal) complete(ctx context.Context, t targetSnapshot, state journalS
 	if c == nil || c.Target != t.Identity {
 		return unresolved(migrate.ErrPlanChanged)
 	}
-	e, err := inspectTable(ctx, j.session, t, c.Statement.Name)
+	e, err := j.backend.Table(ctx, t, c.Statement.Name)
 	if err != nil {
 		return unresolved(err)
 	}
@@ -140,7 +139,7 @@ func (j *Journal) await(ctx context.Context, state journalState) error {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		t, err := readTarget(wait, j.session, j.keyspace)
+		t, err := j.backend.Target(wait)
 		if err == nil {
 			err = j.complete(wait, t, state)
 			if err == nil {

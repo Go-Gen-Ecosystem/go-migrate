@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package scylladb validates bounded ScyllaDB 6.2 table CQL catalogs offline.
-// Authoring does not certify a server, topology, LWT or execution safety.
+// Package scylladb compiles bounded native table CQL and executes approved
+// single-table migrations on independently attested ScyllaDB 6.2 vnode targets.
+// Catalog authoring works offline; Initialize, Plan and execution certify the
+// live target and durable control state separately.
 package scylladb
 
 import (
