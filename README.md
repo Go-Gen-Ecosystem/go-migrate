@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, CockroachDB and Firebird 5 through the CLI, Go API and MCP.
+The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, ScyllaDB vnode keyspaces, CockroachDB and Firebird 5 through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -685,6 +685,19 @@ after reservation and before dispatch can leave a pending claim that requires
 operator investigation.
 
 ## ScyllaDB 6.2 vnode table migrations
+
+Run `gomigrate lint --driver scylladb --dir migrations` to check local CQL
+without database credentials. To connect, set `GOMIGRATE_DSN` to a seed and
+an application keyspace, for example `scylladbs://db.example.com:9042/inventory`.
+Credentials require verified TLS. An unauthenticated local cluster can use
+`scylladb://127.0.0.1:9042/inventory`.
+
+Run `gomigrate bootstrap`, then review the CQL and plan ID from
+`gomigrate --output json up --sql`. Pass the reviewed ID to
+`gomigrate up --expect-plan "$REVIEWED_UP_PLAN_ID"`. For MCP, an operator
+starts the server with `gomigrate mcp --approve-apply "$REVIEWED_UP_PLAN_ID"`
+to grant one attempt. Rollback takes its own plan and `--approve-rollback`
+grant. The CLI commands `inspect-claim` and `resume` work without the catalog.
 
 Use `scylladb.ParseCatalog` to validate versioned table definitions offline
 and inspect their canonical CQL. For example, `1_events.up.cql` can contain

@@ -173,6 +173,72 @@ func WaitCassandra(ctx context.Context, check func(context.Context) error) error
 	}
 }
 
+// CQLSchemaViews records independent local and peer schema observations on both nodes.
+type CQLSchemaViews struct{ Local, Peer [2]gocql.UUID }
+
+// Agreed requires the nonzero schema version on all four observations to match.
+func (v CQLSchemaViews) Agreed() bool {
+	return v.Local[0] != (gocql.UUID{}) && v.Local[0] == v.Local[1] && v.Local[0] == v.Peer[0] && v.Local[0] == v.Peer[1]
+}
+
+// CQLSchemas reads both local and complete peer views through pinned observers.
+func CQLSchemas(ctx context.Context, nodes []*gocql.Session, ids [2]gocql.UUID) (CQLSchemaViews, error) {
+	var views CQLSchemaViews
+	if ctx == nil || len(nodes) != 2 || ids[0] == (gocql.UUID{}) || ids[1] == (gocql.UUID{}) || ids[0] == ids[1] {
+		return views, errors.New("independent CQL schema observations require two known physical members")
+	}
+	for i, node := range nodes {
+		if node == nil {
+			return views, errors.New("independent CQL observer unavailable")
+		}
+		var local gocql.UUID
+		if err := node.Query("SELECT host_id,schema_version FROM system.local WHERE key='local'").ScanContext(ctx, &local, &views.Local[i]); err != nil || local != ids[i] {
+			return views, errors.New("independent CQL local identity unavailable or changed")
+		}
+		iter := node.Query("SELECT host_id,schema_version FROM system.peers").IterContext(ctx)
+		var peer, version gocql.UUID
+		count := 0
+		valid := true
+		for iter.Scan(&peer, &version) {
+			count++
+			valid = valid && peer == ids[1-i]
+			views.Peer[i] = version
+		}
+		if err := iter.Close(); err != nil || !valid || count != 1 {
+			return views, errors.New("independent CQL peer identity unavailable or changed")
+		}
+	}
+	return views, nil
+}
+
+// WaitCQLSchemaAgreement waits only on independent reads after fixture DDL.
+// It never retries DDL or asks the migration runner to certify its own observer.
+func WaitCQLSchemaAgreement(t *testing.T, ctx context.Context, nodes []*gocql.Session, ids [2]gocql.UUID) {
+	t.Helper()
+	var first, last CQLSchemaViews
+	observed := false
+	err := WaitCassandra(ctx, func(attempt context.Context) error {
+		var err error
+		last, err = CQLSchemas(attempt, nodes, ids)
+		if !observed {
+			first, observed = last, true
+		}
+		if err != nil {
+			return err
+		}
+		if !last.Agreed() {
+			return errors.New("both local and peer schema observations have not converged")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("independent schema agreement: first=%v last=%v error=%v", first, last, err)
+	}
+	if !first.Agreed() {
+		t.Logf("read-only schema agreement converged: first=%v final=%v; no DDL retry", first, last)
+	}
+}
+
 func safeCassandraNamespace(name, owner string) bool {
 	if len(owner) != 32 || len(name) > 48 || !strings.HasSuffix(name, owner) {
 		return false

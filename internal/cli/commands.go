@@ -42,8 +42,8 @@ func newInitCmd(g *globals) *cobra.Command {
 		Short: "Write a starter config file and create the migrations directory",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if isCassandra(driver) {
-				return cassandraCreateError()
+			if err := cqlCreateError(driver); err != nil {
+				return err
 			}
 			offlineName := config.OfflineSQLName(driver)
 			if offlineName != "" && cmd.Flags().Changed("init-dsn") {
@@ -324,7 +324,7 @@ func newUpCmd(g *globals) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&to, "to", "", "apply up to and including this version")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would be applied without changing anything")
-	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run with exact SQL (canonical Cypher for Neo4j, CQL for Cassandra)")
+	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run with exact SQL (canonical Cypher for Neo4j, CQL for Cassandra/ScyllaDB)")
 	cmd.Flags().StringVar(&expectPlan, "expect-plan", "", "plan_id from an approved dry run; fail with plan_changed if the plan differs")
 	return cmd
 }
@@ -380,7 +380,7 @@ func newDownCmd(g *globals) *cobra.Command {
 	cmd.Flags().StringVar(&toTag, "to-tag", "", "roll back every migration applied after the one tagged with this name")
 	cmd.Flags().BoolVar(&all, "all", false, "roll back every migration")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what would be rolled back without changing anything")
-	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run with exact rollback SQL (canonical Cypher for Neo4j, CQL for Cassandra)")
+	cmd.Flags().BoolVar(&showSQL, "sql", false, "dry run with exact rollback SQL (canonical Cypher for Neo4j, CQL for Cassandra/ScyllaDB)")
 	cmd.Flags().StringVar(&expectPlan, "expect-plan", "", "plan_id from an approved dry run; fail with plan_changed if the plan differs")
 	return cmd
 }

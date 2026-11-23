@@ -16,6 +16,7 @@ import (
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/cassandra"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/internal/cqlrunner"
 )
 
 func TestCassandraSessionSourceAndOperationGuards(t *testing.T) {
@@ -24,31 +25,31 @@ func TestCassandraSessionSourceAndOperationGuards(t *testing.T) {
 	cfg := config.Default()
 	cfg.Database.Driver, cfg.Database.DSN = config.CassandraDriver, "invalid-private-uri"
 	for _, operation := range []string{"cancel-claim", "redo", "repair", "baseline"} {
-		if _, err := g.openCassandra(t.Context(), cfg, operation); !errors.Is(err, migrate.ErrInvalidArgument) || strings.Contains(err.Error(), "private-uri") {
+		if _, err := g.openCQL(t.Context(), cfg, operation); !errors.Is(err, migrate.ErrInvalidArgument) || strings.Contains(err.Error(), "private-uri") {
 			t.Fatalf("unsupported %s did not reject before config/network access: %v", operation, err)
 		}
 	}
 	for _, operation := range []string{"plan", "up", "down", "apply", "rollback", "status", "validate"} {
 		cfg.Migrations.Table = "unused"
-		if _, err := g.openCassandra(t.Context(), cfg, operation); !errors.Is(err, migrate.ErrInvalidArgument) || !strings.Contains(err.Error(), "local files") {
+		if _, err := g.openCQL(t.Context(), cfg, operation); !errors.Is(err, migrate.ErrInvalidArgument) || !strings.Contains(err.Error(), "local files") {
 			t.Fatalf("%s ignored source options: %v", operation, err)
 		}
 	}
 	cfg.Migrations.Table = ""
 	cfg.Migrations.Dir = "missing-catalog"
-	if _, err := g.openCassandra(t.Context(), cfg, "plan"); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := g.openCQL(t.Context(), cfg, "plan"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("catalog was not parsed before connection: %v", err)
 	}
 	// Journal operations use database-only configuration; an absent authoring
 	// directory must not obscure the malformed connection's config error.
 	for _, operation := range []string{"bootstrap", "inspect-claim", "resume"} {
-		if _, err := g.openCassandra(t.Context(), cfg, operation); err == nil || errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "invalid-private-uri") {
+		if _, err := g.openCQL(t.Context(), cfg, operation); err == nil || errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "invalid-private-uri") {
 			t.Fatalf("%s resolved source or exposed connection input: %v", operation, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := g.openCassandra(ctx, cfg, "plan"); !errors.Is(err, context.Canceled) {
+	if _, err := g.openCQL(ctx, cfg, "plan"); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 }
@@ -79,7 +80,7 @@ func TestCassandraCLIAndMCPRouteCatalogBeforeConnection(t *testing.T) {
 }
 
 func TestCassandraSessionSelectorsAndExactCQLView(t *testing.T) {
-	s := &cassandraSession{}
+	s := &cqlSession{name: "Cassandra"}
 	for _, req := range []nativeRequest{{Direction: migrate.Up, Target: "1"}, {Direction: migrate.Up, Steps: 1}, {Direction: migrate.Down, Steps: 2}, {Direction: migrate.Down, Target: "0"}, {Direction: migrate.Down, Steps: -1}} {
 		if _, err := s.plan(t.Context(), req); !errors.Is(err, migrate.ErrInvalidArgument) || !strings.Contains(err.Error(), "one next version") {
 			t.Fatalf("unsupported selector: %v", err)
@@ -97,7 +98,7 @@ func TestCassandraSessionSelectorsAndExactCQLView(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := cassandra.Plan{ID: strings.Repeat("a", 64), Version: "1", Direction: migrate.Up, Source: "nested/001_events.up.cql", Description: "events", Checksum: strings.Repeat("b", 64), CQL: `CREATE TABLE "app"."events" ("id" uuid PRIMARY KEY) WITH ID = 30000000-0000-4000-8000-000000000001`}
-	view := singleSchemaPlan(plan.ID, plan.Direction, describeCassandraPlan(plan), plan.CQL)
+	view := singleSchemaPlan(plan.ID, plan.Direction, describeCQLPlan(cqlrunner.Plan(plan)), plan.CQL)
 	if len(view.Migrations) != 1 || !view.Migrations[0].NoTransaction || len(view.Migrations[0].Commands) != 0 || !reflect.DeepEqual(view.Migrations[0].Statements, []string{plan.CQL}) {
 		t.Fatalf("incorrect native CQL view: %+v", view)
 	}
@@ -116,14 +117,14 @@ func TestCassandraSessionSelectorsAndExactCQLView(t *testing.T) {
 
 func TestCassandraClaimMachineShapeAndNilSession(t *testing.T) {
 	claim := &cassandra.ClaimStatus{Token: strings.Repeat("a", 32), Version: "1", Direction: "down", Table: "events", BeforeID: "30000000-0000-4000-8000-000000000001"}
-	encoded, err := json.Marshal(describeCassandraClaim(claim))
+	encoded, err := json.Marshal(describeCQLClaim((*cqlrunner.ClaimStatus)(claim)))
 	if err != nil || !strings.Contains(string(encoded), `"before_id":`) || strings.Contains(string(encoded), `"expected_id":`) || strings.Contains(string(encoded), `"BeforeID":`) {
 		t.Fatalf("incorrect claim shape: %s %v", encoded, err)
 	}
-	if describeCassandraClaim(nil) != nil {
+	if describeCQLClaim(nil) != nil {
 		t.Fatal("clean state invented a claim")
 	}
-	var s *cassandraSession
+	var s *cqlSession
 	if err := s.close(); err != nil {
 		t.Fatal(err)
 	}

@@ -34,14 +34,14 @@ var (
 
 var directiveLine = regexp.MustCompile(`(?im)^\s*--\s*\+(?:migrate|goose)\b`)
 
-const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra table CQL and native CockroachDB and Firebird table SQL.
+const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra and ScyllaDB table CQL and native CockroachDB and Firebird table SQL.
 The redshift SQL profile supports offline lint only.
 Safe workflow: call status; author changes with create_migration; check them with lint;
 call plan to get the ordered SQL, canonical Cypher, CQL or Extended JSON commands and target-bound plan_id for review.
 MongoDB command files are authored manually; SQL creation, tags and lint overrides are unsupported.
 ClickHouse uses the restricted local catalog and advances one distributed DDL step per approved execution.
 Neo4j schema files are authored manually; execution advances one schema statement per approved plan.
-Cassandra CQL files are authored manually; execution advances one qualified table change per approved plan. Scaffolding and claim cancellation are unsupported.
+Cassandra and ScyllaDB CQL files are authored manually; execution advances one qualified table change per approved plan. Scaffolding and claim cancellation are unsupported.
 CockroachDB uses manually authored paired .up.sql/.down.sql table files and advances one statement per approved plan; lint is structural only. Its token-bound claim recovery is operator-only.
 Firebird executes one reviewed paired table statement atomically; broad offline SQL lint remains available. Author native pairs manually. Operators can inspect commit receipts with the CLI receipt command.
 Only the operator can bootstrap native control state or inspect, resume or cancel claims through the CLI; no agent tool does so.
@@ -124,9 +124,9 @@ func newMCPServer(g *globals, version string, grant *mcpGrant) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "validate", Annotations: readOnly,
 		Description: "Check for drift (edited applied files), missing, out-of-order and failed migrations without changing anything."}, t.validate)
 	mcp.AddTool(s, &mcp.Tool{Name: "plan", Annotations: readOnly,
-		Description: "Dry run: migrations, exact ordered SQL, native Neo4j Cypher, Cassandra CQL or MongoDB Extended JSON commands, and the plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
+		Description: "Dry run: migrations, exact ordered SQL, native Neo4j Cypher, Cassandra/ScyllaDB CQL or MongoDB Extended JSON commands, and the plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
 	mcp.AddTool(s, &mcp.Tool{Name: "lint", Annotations: readOnly,
-		Description: "Static risk analysis of SQL; native MongoDB, ClickHouse, Neo4j, Cassandra and CockroachDB profiles validate their local catalogs structurally without execution or online completion checks. Needs no database."}, t.lint)
+		Description: "Static risk analysis of SQL; native MongoDB, ClickHouse, Neo4j, Cassandra, ScyllaDB and CockroachDB profiles validate their local catalogs structurally without execution or online completion checks. Needs no database."}, t.lint)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_migration", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)},
 		Description: "Write a new migration file with the given up and down SQL, then validate and lint it. Does not touch the database."}, t.create)
 	mcp.AddTool(s, &mcp.Tool{Name: "apply", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},

@@ -57,6 +57,12 @@ func databaseSettings(db Database, o Overrides, explicit bool, lookup lookupEnv)
 	return dsn, driver
 }
 
+// nativeFixedTableCatalog identifies profiles whose fixed-table catalogs retain
+// unsupported execution selectors for validation and use native URI fields.
+func nativeFixedTableCatalog(driver string) bool {
+	return strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || strings.EqualFold(driver, CockroachDBDriver) || strings.EqualFold(driver, FirebirdDriver)
+}
+
 func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use) error {
 	if err := cfg.Database.resolve(o, explicit, lookup, use); err != nil {
 		return err
@@ -64,7 +70,7 @@ func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use
 	if use == ForDatabase {
 		return nil
 	}
-	if use == ForLint && (strings.EqualFold(cfg.Database.Driver, CassandraDriver) || strings.EqualFold(cfg.Database.Driver, CockroachDBDriver) || strings.EqualFold(cfg.Database.Driver, FirebirdDriver)) && o.BaselineOnMigrate != "" {
+	if use == ForLint && nativeFixedTableCatalog(cfg.Database.Driver) && o.BaselineOnMigrate != "" {
 		// SQL lint does not apply execution baselines. Preserve this explicit
 		// selector for native profiles so validation can reject it.
 		cfg.Migrations.BaselineOnMigrate = o.BaselineOnMigrate
@@ -117,7 +123,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 			return errCannotInferDriver
 		}
 		offline := Database{Driver: name}
-		if strings.EqualFold(name, CassandraDriver) || strings.EqualFold(name, CockroachDBDriver) || strings.EqualFold(name, FirebirdDriver) {
+		if nativeFixedTableCatalog(name) {
 			offline.Cluster = db.Cluster
 		}
 		if strings.EqualFold(name, ClickHouseDriver) || strings.EqualFold(name, ClickHouseCloudDriver) {
@@ -149,7 +155,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
 		return err
 	}
-	if strings.EqualFold(db.Driver, Neo4jDriver) || strings.EqualFold(db.Driver, CassandraDriver) || strings.EqualFold(db.Driver, CockroachDBDriver) || strings.EqualFold(db.Driver, FirebirdDriver) {
+	if strings.EqualFold(db.Driver, Neo4jDriver) || nativeFixedTableCatalog(db.Driver) {
 		db.selectNativeURIFields(dsn.source)
 	}
 	if err := db.resolveCluster(o.Cluster, lookup); err != nil {
@@ -171,7 +177,7 @@ func (db *Database) selectNativeURIFields(priority source) {
 	if err != nil {
 		return
 	}
-	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || u.Scheme == "firebird" || strings.EqualFold(db.Driver, CockroachDBDriver) && (u.Scheme == "cockroachdb" || u.Scheme == "postgres" || u.Scheme == "postgresql")
+	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || isScyllaDBScheme(u.Scheme) || u.Scheme == "firebird" || strings.EqualFold(db.Driver, CockroachDBDriver) && (u.Scheme == "cockroachdb" || u.Scheme == "postgres" || u.Scheme == "postgresql")
 	if !recognized {
 		return
 	}
@@ -184,6 +190,9 @@ func (db *Database) selectNativeURIFields(priority source) {
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, ScyllaDBDriver) && (flag != "" || db.Cluster != "") {
+		return errors.Join(ErrScyllaDBConfig, errors.New("the ScyllaDB CQL catalog does not accept a cluster selector"))
+	}
 	if strings.EqualFold(db.Driver, FirebirdDriver) && (flag != "" || db.Cluster != "") {
 		return ErrFirebirdConfig
 	}

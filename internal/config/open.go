@@ -150,6 +150,9 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if strings.EqualFold(strings.TrimSpace(db.Driver), ScyllaDBDriver) || inferDriver(db.DSN) == ScyllaDBDriver {
+		return "", "", ErrScyllaDBConfig
+	}
 	if firebirdSelected(db.Driver, db.DSN) {
 		return "", "", ErrFirebirdConfig
 	}
@@ -232,6 +235,8 @@ func inferDriver(dsn string) string {
 		return FirebirdDriver
 	case strings.HasPrefix(lower, "cassandra://"), strings.HasPrefix(lower, "cassandras://"):
 		return CassandraDriver
+	case strings.HasPrefix(lower, "scylladb://"), strings.HasPrefix(lower, "scylladbs://"):
+		return ScyllaDBDriver
 	case strings.HasPrefix(lower, "clickhouse://"):
 		return ClickHouseDriver
 	case strings.HasPrefix(lower, "mongodb://"), strings.HasPrefix(lower, "mongodb+srv://"):

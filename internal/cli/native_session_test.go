@@ -16,6 +16,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/cassandra"
 	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/scylladb"
 )
 
 func TestNativeSessionsSharePreviewSelectorsAndApprovedExecution(t *testing.T) {
@@ -70,7 +71,7 @@ func TestNativeCLISQLPreviewAndRequiredApproval(t *testing.T) {
 }
 
 func TestNativeMCPGrantConsumedBeforeOpeningBackend(t *testing.T) {
-	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver, config.Neo4jDriver, config.CassandraDriver, config.CockroachDBDriver, config.FirebirdDriver} {
+	for _, dialect := range []string{config.MongoDBDriver, config.ClickHouseDriver, config.Neo4jDriver, config.CassandraDriver, config.ScyllaDBDriver, config.CockroachDBDriver, config.FirebirdDriver} {
 		t.Run(dialect, func(t *testing.T) {
 			g := mcpGlobals(map[string]string{config.EnvDriver: dialect, config.EnvDSN: "invalid-private-connection"})
 			id := strings.Repeat("a", 64)
@@ -164,6 +165,10 @@ func TestNativeUncertainExecutionCodesSurviveBackendDiagnostics(t *testing.T) {
 		{clickhouse.ErrRead, []string{"clickhouse_metadata_unavailable"}},
 		{clickhouse.ErrTopology, []string{"clickhouse_topology_unavailable"}},
 		{cassandra.ErrTopology, []string{"cassandra_topology_unavailable"}},
+		{scylladb.ErrTopology, []string{"scylladb_topology_unavailable"}},
+		{config.ErrScyllaDBConfig, []string{"invalid_argument"}},
+		{errors.Join(migrate.ErrDirty, scylladb.ErrEvidence), []string{"dirty", "scylladb_schema_unverified"}},
+		{errors.Join(migrate.ErrPlanChanged, migrate.ErrApprovalTarget, scylladb.ErrControlState), []string{"plan_changed", "approval_target_unavailable", "scylladb_control_state"}},
 		{config.ErrCassandraConfig, []string{"invalid_argument"}},
 		{errors.Join(migrate.ErrPlanChanged, migrate.ErrApprovalTarget, cassandra.ErrControlState, cassandra.ErrEvidence), []string{"plan_changed", "approval_target_unavailable", "cassandra_control_state", "cassandra_schema_unverified"}},
 		{errors.Join(migrate.ErrDirty, errLintBlocked), []string{"lint_blocked"}},

@@ -43,7 +43,8 @@ var nativeLintProfiles = map[string]nativeLintProfile{
 	config.ClickHouseDriver:      {validate: (*globals).validateClickHouseCatalog, message: "ClickHouse distributed table DDL catalog is structurally valid."},
 	config.ClickHouseCloudDriver: {validate: (*globals).validateClickHouseCatalog, message: "ClickHouse Cloud table DDL catalog is structurally valid (offline validation only)."},
 	config.Neo4jDriver:           {validate: (*globals).validateNeo4jCatalog, message: "Neo4j schema catalog is valid (offline structural validation only)."},
-	config.CassandraDriver:       {validate: (*globals).validateCassandraCatalog, message: "Cassandra CQL catalog is valid (offline structural validation only)."},
+	config.CassandraDriver:       {validate: (*globals).validateCQLCatalog, message: "Cassandra CQL catalog is valid (offline structural validation only)."},
+	config.ScyllaDBDriver:        {validate: (*globals).validateCQLCatalog, message: "ScyllaDB CQL catalog is valid (offline structural validation only)."},
 	config.CockroachDBDriver:     {validate: (*globals).validateCockroachDBCatalog, message: "CockroachDB table SQL catalog is valid (offline structural validation only)."},
 }
 
@@ -51,14 +52,14 @@ func newLintCmd(g *globals) *cobra.Command {
 	var failOn string
 	cmd := &cobra.Command{
 		Use:   "lint",
-		Short: "Analyze SQL risks or validate MongoDB, ClickHouse, Neo4j, Cassandra and CockroachDB catalogs offline",
+		Short: "Analyze SQL risks or validate MongoDB, ClickHouse, Neo4j, Cassandra, ScyllaDB and CockroachDB catalogs offline",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
 			"For redshift it analyzes SQL offline only. For firebird broad SQL risk lint remains offline; native execution uses paired table files.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
 			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +
 			"For neo4j it validates local native schema Cypher files only, without connecting or checking online schema state.\n" +
-			"For cassandra it validates local CQL without connecting. Review the next migration with up --sql.\n" +
+			"For cassandra and scylladb it validates local CQL without connecting. Review the next migration with up --sql.\n" +
 			"For cockroachdb it validates local paired table SQL only, without connecting or checking physical database state.\n" +
 			"Use -o github in GitHub Actions for inline PR annotations, or -o json for agents.\n" +
 			"Suppress a rule in a file with: -- +migrate Lint ignore=<rule>[,<rule>]\n" +

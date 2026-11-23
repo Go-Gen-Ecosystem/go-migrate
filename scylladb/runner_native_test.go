@@ -41,59 +41,13 @@ func (f scyllaRunnerFixture) keyspace(t *testing.T) string {
 	return keyspace
 }
 
-type scyllaRunnerSchemaViews struct{ Local, Peer [2]gocql.UUID }
-
-func (v scyllaRunnerSchemaViews) ready() bool {
-	return v.Local[0] != (gocql.UUID{}) && v.Local[0] == v.Local[1] && v.Local[0] == v.Peer[0] && v.Local[0] == v.Peer[1]
-}
-
-func (f scyllaRunnerFixture) schemas(ctx context.Context) (scyllaRunnerSchemaViews, error) {
-	var views scyllaRunnerSchemaViews
-	for i, node := range f.nodes {
-		var local gocql.UUID
-		if err := node.Query("SELECT host_id,schema_version FROM system.local WHERE key='local'").ScanContext(ctx, &local, &views.Local[i]); err != nil || local != f.ids[i] {
-			return views, errors.New("independent Scylla local identity unavailable or changed")
-		}
-		iter := node.Query("SELECT host_id,schema_version FROM system.peers").IterContext(ctx)
-		var peer, version gocql.UUID
-		count := 0
-		valid := true
-		for iter.Scan(&peer, &version) {
-			count++
-			valid = valid && peer == f.ids[1-i]
-			views.Peer[i] = version
-		}
-		if err := iter.Close(); err != nil || !valid || count != 1 {
-			return views, errors.New("independent Scylla peer identity unavailable or changed")
-		}
-	}
-	return views, nil
+func (f scyllaRunnerFixture) schemas(ctx context.Context) (testfixture.CQLSchemaViews, error) {
+	return testfixture.CQLSchemas(ctx, f.nodes, f.ids)
 }
 
 func (f scyllaRunnerFixture) waitSchemas(t *testing.T, ctx context.Context) {
 	t.Helper()
-	var first, last scyllaRunnerSchemaViews
-	observed := false
-	err := testfixture.WaitCassandra(ctx, func(attempt context.Context) error {
-		var err error
-		last, err = f.schemas(attempt)
-		if !observed {
-			first, observed = last, true
-		}
-		if err != nil {
-			return err
-		}
-		if !last.ready() {
-			return errors.New("both local and peer schema observations have not converged")
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("independent schema agreement: first=%v last=%v error=%v", first, last, err)
-	}
-	if !first.ready() {
-		t.Logf("read-only schema agreement converged: first=%v final=%v; no DDL retry", first, last)
-	}
+	testfixture.WaitCQLSchemaAgreement(t, ctx, f.nodes, f.ids)
 }
 
 func scyllaRunnerCatalog(t *testing.T) *native.Catalog {
@@ -204,7 +158,7 @@ func (f scyllaRunnerFixture) table(t *testing.T, ctx context.Context, keyspace s
 		if err != nil {
 			return err
 		}
-		if !views.ready() || views.Local != schema {
+		if !views.Agreed() || views.Local != schema {
 			return errors.New("full local/peer schema views differ around independent table evidence")
 		}
 		actual = observed

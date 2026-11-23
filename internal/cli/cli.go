@@ -108,7 +108,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | cockroachdb | redshift (offline lint) | firebird")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | redshift (offline lint) | firebird")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
@@ -190,8 +190,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return nil, clickHouseCloudUnavailable()
 	case config.Neo4jDriver:
 		return g.openNeo4j(ctx, cfg, operation)
-	case config.CassandraDriver:
-		return g.openCassandra(ctx, cfg, operation)
+	case config.CassandraDriver, config.ScyllaDBDriver:
+		return g.openCQL(ctx, cfg, operation)
 	case config.CockroachDBDriver:
 		return g.openCockroachDB(ctx, cfg, operation)
 	case config.FirebirdDriver:

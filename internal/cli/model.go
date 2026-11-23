@@ -16,6 +16,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
+	"github.com/go-gen-ecosystem/go-migrate/scylladb"
 )
 
 // This file defines the machine-readable contract shared by `--output json`
@@ -60,6 +61,7 @@ var cliCodes = []struct {
 	{clickhouse.ErrRead, "clickhouse_metadata_unavailable"},
 	{errDirectiveNotAllowed, "directive_not_allowed"},
 	{config.ErrCassandraConfig, "invalid_argument"},
+	{config.ErrScyllaDBConfig, "invalid_argument"},
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
 	{config.ErrFirebirdConfig, "invalid_argument"},
@@ -97,6 +99,9 @@ func errorCodes(err error) []string {
 		{cassandra.ErrControlState, "cassandra_control_state"},
 		{cassandra.ErrTopology, "cassandra_topology_unavailable"},
 		{cassandra.ErrEvidence, "cassandra_schema_unverified"},
+		{scylladb.ErrControlState, "scylladb_control_state"},
+		{scylladb.ErrTopology, "scylladb_topology_unavailable"},
+		{scylladb.ErrEvidence, "scylladb_schema_unverified"},
 		{cockroachdb.ErrControlState, "cockroachdb_control_state"},
 		{firebird.ErrControlState, "firebird_control_state"},
 		{firebird.ErrEvidence, "firebird_schema_unverified"},

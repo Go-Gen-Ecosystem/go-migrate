@@ -50,6 +50,11 @@ func cassandraNativeOpen(t *testing.T) cassandraNativeFixture {
 	if addresses == nil {
 		t.Skip("owned two-node Cassandra fixture not configured")
 	}
+	return nativeCQLFixture(t, addresses)
+}
+
+func nativeCQLFixture(t *testing.T, addresses []string) cassandraNativeFixture {
+	t.Helper()
 	f := cassandraNativeFixture{addresses: addresses, nodes: make([]*gocql.Session, 0, len(addresses))}
 	for _, address := range addresses {
 		f.nodes = append(f.nodes, testfixture.CassandraNode(t, address, ""))
@@ -99,6 +104,20 @@ func cassandraNativeSuccess(t *testing.T, env map[string]string, args ...string)
 }
 func cassandraNativePlan(t *testing.T, e testEnvelope, keyspace string, direction migrate.Direction) cassandraNativePreview {
 	t.Helper()
+	catalog, err := native.ParseCatalog(os.DirFS("migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement, err := catalog.Statement("1", direction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return nativeCQLPreview(t, e, keyspace, cassandraNativeTable, statement.CQL, direction)
+}
+
+func nativeCQLPreview(t *testing.T, e testEnvelope, keyspace, table, canonical string, direction migrate.Direction) cassandraNativePreview {
+	t.Helper()
+	var err error
 	var data struct {
 		ID         string `json:"plan_id"`
 		Migrations []struct {
@@ -108,15 +127,7 @@ func cassandraNativePlan(t *testing.T, e testEnvelope, keyspace string, directio
 	if json.Unmarshal(e.Data, &data) != nil || len(data.ID) != 64 || len(data.Migrations) != 1 || len(data.Migrations[0].Statements) != 1 {
 		t.Fatal("native CQL preview lost exact statement or plan identity")
 	}
-	catalog, err := native.ParseCatalog(os.DirFS("migrations"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	statement, err := catalog.Statement("1", direction)
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := strings.Replace(statement.CQL, `"CLIEvents"`, `"`+keyspace+`"."CLIEvents"`, 1)
+	base := strings.Replace(canonical, `"`+table+`"`, `"`+keyspace+`"."`+table+`"`, 1)
 	preview := cassandraNativePreview{ID: data.ID, CQL: data.Migrations[0].Statements[0]}
 	if direction == migrate.Up {
 		body, id, found := strings.Cut(preview.CQL, " WITH ID = ")
@@ -248,7 +259,7 @@ func cassandraNativeMCPProcess(t *testing.T, env map[string]string, grantFlags .
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Minute)
 	t.Cleanup(cancel)
-	args := slices.Concat([]string{"-test.run=^TestMCPOperatorGrantProcess$", "--", "--driver", "cassandra", "--dsn", env["GOMIGRATE_DSN"], "--dir", "migrations", "mcp"}, grantFlags)
+	args := slices.Concat([]string{"-test.run=^TestMCPOperatorGrantProcess$", "--", "--driver", env["GOMIGRATE_DRIVER"], "--dsn", env["GOMIGRATE_DSN"], "--dir", "migrations", "mcp"}, grantFlags)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Env = append(cmd.Environ(), mcpGrantProcessSwitch+"=1")
 	cmd.Stderr = os.Stderr

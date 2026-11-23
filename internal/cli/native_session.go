@@ -63,6 +63,7 @@ var nativeProfiles = map[string]nativeProfile{
 	config.ClickHouseDriver:  {name: "ClickHouse", sqlPreview: true},
 	config.Neo4jDriver:       {name: "Neo4j", sqlPreview: true, previewLanguage: "Cypher"},
 	config.CassandraDriver:   {name: "Cassandra", sqlPreview: true, previewLanguage: "CQL"},
+	config.ScyllaDBDriver:    {name: "ScyllaDB", sqlPreview: true, previewLanguage: "CQL"},
 	config.CockroachDBDriver: {name: "CockroachDB", sqlPreview: true, previewLanguage: "SQL"},
 	config.FirebirdDriver:    {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
 }
@@ -79,8 +80,8 @@ func nativeCreateError(driver string) error {
 	if isCockroachDB(driver) {
 		return cockroachDBCreateError()
 	}
-	if isCassandra(driver) {
-		return cassandraCreateError()
+	if err := cqlCreateError(driver); err != nil {
+		return err
 	}
 	if isNeo4j(driver) {
 		return neo4jCreateError()
