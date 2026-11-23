@@ -210,6 +210,28 @@ func TestLoadDriverFollowsOverridingDSN(t *testing.T) {
 	}
 }
 
+func TestLoadMongoDBForLintWithoutCredentials(t *testing.T) {
+	for _, scheme := range []string{"mongodb", "mongodb+srv"} {
+		t.Run(scheme, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.yaml")
+			body := "database:\n  dsn: '" + scheme + "://app:${TEST_MONGO_PASSWORD}@example.invalid/ledger'\n"
+			if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			lookup := func(key string) (string, bool) {
+				if key == "TEST_MONGO_PASSWORD" {
+					t.Fatal("offline lint requested the database password")
+				}
+				return "", false
+			}
+			cfg, err := Load(configPath, true, Overrides{}, lookup, ForLint)
+			if err != nil || cfg.Database.Driver != MongoDBDriver || cfg.Database.DSN != "" {
+				t.Fatalf("offline driver = %q, DSN cleared = %t, error = %v", cfg.Database.Driver, cfg.Database.DSN == "", err)
+			}
+		})
+	}
+}
+
 func TestLoadExplicitConfigIgnoresDatabaseURL(t *testing.T) {
 	cfg := loadFixture(t, "database: {dsn: prod-from-file}", true, Overrides{}, map[string]string{EnvDatabaseURL: "postgres://ambient/dev"})
 	if cfg.Database.DSN != "prod-from-file" {

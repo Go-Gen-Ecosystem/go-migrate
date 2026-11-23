@@ -54,10 +54,8 @@ func databaseSettings(db Database, o Overrides, explicit bool, lookup lookupEnv)
 }
 
 func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use) error {
-	if use != ForCreate {
-		if err := cfg.Database.resolve(o, explicit, lookup, use); err != nil {
-			return err
-		}
+	if err := cfg.Database.resolve(o, explicit, lookup, use); err != nil {
+		return err
 	}
 	return cfg.Migrations.resolve(o, lookup, use)
 }
@@ -69,6 +67,15 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		driver.override(inferDriver(dsn.raw), dsn.source)
 	}
 	name, err := driver.expand(lookup)
+	if use == ForCreate {
+		// Creation needs only the file format. An absent driver preserves the
+		// SQL default. A literal URI scheme suffices without resolving a DSN.
+		if name == "" {
+			name = inferDriver(dsn.raw)
+		}
+		*db = Database{Driver: name}
+		return nil
+	}
 	if err != nil {
 		return err
 	}

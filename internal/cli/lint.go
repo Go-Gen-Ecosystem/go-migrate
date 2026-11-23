@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 )
 
 // ExitLint is the exit code when lint findings reach the --fail-on level.
@@ -32,8 +34,9 @@ func newLintCmd(g *globals) *cobra.Command {
 	var failOn string
 	cmd := &cobra.Command{
 		Use:   "lint",
-		Short: "Find risky operations (locks, rewrites, data loss, unsupported SQL) without a database",
+		Short: "Analyze SQL risks or validate native MongoDB command files without a database",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
+			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"Use -o github in GitHub Actions for inline PR annotations, or -o json for agents.\n" +
 			"Suppress a rule in a file with: -- +migrate Lint ignore=<rule>[,<rule>]\n" +
 			"Rules: " + strings.Join(migrate.LintRules(), ", "),
@@ -61,7 +64,11 @@ func newLintCmd(g *globals) *cobra.Command {
 				}
 				writeGitHub(p, dir, findings)
 			case "text", "json":
-				p.findings(findings)
+				if isMongoDB(cfg.Database.Driver) {
+					p.emit(newFindings(findings), func() { p.printf("MongoDB command catalog is valid (command validation only).\n") })
+				} else {
+					p.findings(findings)
+				}
 			default:
 				return fmt.Errorf("invalid --output %q for lint (text, json, github)", g.output)
 			}
@@ -97,5 +104,24 @@ func ghProperty(s string) string {
 }
 
 func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migrate.Finding, error) {
+	if isMongoDB(cfg.Database.Driver) {
+		if g.remoteSource() {
+			return nil, fmt.Errorf("MongoDB command validation requires a local directory; selected remote sources provide SQL only: %w", migrate.ErrInvalidArgument)
+		}
+		if len(cfg.Migrations.Contexts) != 0 || len(cfg.Migrations.Labels) != 0 || len(cfg.Migrations.Placeholders) != 0 {
+			return nil, fmt.Errorf("MongoDB command validation does not support SQL contexts, labels or placeholders: %w", migrate.ErrInvalidArgument)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, err := mongodb.OpenCatalog(os.DirFS(cfg.Migrations.Dir))
+		return nil, err
+	}
 	return migrate.Lint(cfg.Database.Driver, g.migrationSourceOptions(ctx, cfg.Migrations)...)
+}
+
+func isMongoDB(driver string) bool { return strings.EqualFold(driver, config.MongoDBDriver) }
+
+func mongoCreateError() error {
+	return fmt.Errorf("MongoDB command creation is not supported; create native command files manually and validate them with lint --driver mongodb: %w", migrate.ErrInvalidArgument)
 }

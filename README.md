@@ -295,6 +295,32 @@ m, err := migrate.New(db, "postgres", migrate.WithPkger("/migrations", pkger.Wal
 
 ## Migration files
 
+### MongoDB command catalogs
+
+`gomigrate lint --driver mongodb --dir migrations` validates a local catalog
+offline. Each `VERSION_description.up.json` file contains an ordered JSON
+array of MongoDB commands. A matching `.down.json` file supplies the reverse
+operation. BSON field order is significant, including the first key that names
+the command. Use MongoDB Extended JSON when a value needs a specific BSON type.
+
+For example, `1_seed.up.json` can contain:
+
+```json
+[{"insert":"accounts","documents":[{"_id":"fixture-account","active":true}]}]
+```
+
+Its `1_seed.down.json` can target that document explicitly:
+
+```json
+[{"delete":"accounts","deletes":[{"q":{"_id":"fixture-account"},"limit":1}]}]
+```
+
+In Go, `mongodb.OpenCatalog(fsys)` validates the same files. This capability
+covers the command catalog. The six SQL engines listed above have separate
+execution adapters.
+
+### SQL migrations
+
 | File | Meaning |
 |---|---|
 | `001_users.sql`, `V1.2__index.sql` | Versioned SQL with `-- +migrate Up` and `Down` markers. Also accepts goose `Up`, `Down`, `StatementBegin`, `StatementEnd` and `NO TRANSACTION` annotations. |

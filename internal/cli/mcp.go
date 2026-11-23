@@ -117,7 +117,7 @@ func newMCPServer(g *globals, version string, grant *mcpGrant) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "plan", Annotations: readOnly,
 		Description: "Dry run: the migrations, exact SQL and plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
 	mcp.AddTool(s, &mcp.Tool{Name: "lint", Annotations: readOnly,
-		Description: "Static risk analysis of migration SQL: blocking locks, table rewrites, data loss, unsupported syntax. Needs no database."}, t.lint)
+		Description: "Static risk analysis of migration SQL; for mongodb, validate local native command catalogs only without command risk analysis or execution. Needs no database."}, t.lint)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_migration", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)},
 		Description: "Write a new migration file with the given up and down SQL, then validate and lint it. Does not touch the database."}, t.create)
 	mcp.AddTool(s, &mcp.Tool{Name: "apply", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
@@ -251,6 +251,9 @@ func (t tools) create(ctx context.Context, _ *mcp.CallToolRequest, in createInpu
 	cfg, err := t.g.loadConfig(config.ForLint)
 	if err != nil {
 		return respond("create_migration", nil, err)
+	}
+	if isMongoDB(cfg.Database.Driver) {
+		return respond("create_migration", nil, mongoCreateError())
 	}
 	// Validate by loading and linting the whole set; a broken file is removed.
 	draft := migrationDraft{name: in.Name, seq: in.Sequential, noTx: in.NoTransaction, up: in.Up, down: in.Down}

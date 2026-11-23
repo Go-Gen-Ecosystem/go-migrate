@@ -179,9 +179,14 @@ func resolveDialect(db Database) (*dialect.Dialect, error) {
 	return dialect.Lookup(driver)
 }
 
+// MongoDBDriver identifies native MongoDB command catalogs in configuration.
+const MongoDBDriver = "mongodb"
+
 func inferDriver(dsn string) string {
 	lower := strings.ToLower(dsn)
 	switch {
+	case strings.HasPrefix(lower, "mongodb://"), strings.HasPrefix(lower, "mongodb+srv://"):
+		return MongoDBDriver
 	case strings.HasPrefix(lower, "postgres://"), strings.HasPrefix(lower, "postgresql://"):
 		return dialect.Postgres
 	case strings.HasPrefix(lower, "mysql://"):
