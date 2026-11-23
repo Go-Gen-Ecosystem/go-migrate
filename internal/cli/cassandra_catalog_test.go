@@ -30,6 +30,10 @@ func cassandraCLICatalog(t *testing.T) {
 
 func TestCassandraOfflineCLIAndMCPUseNativeCatalog(t *testing.T) {
 	cassandraCLICatalog(t)
+	help, code := runCLI(t, nil, "lint", "--help")
+	if code != ExitOK || !strings.Contains(help, "up --sql") || strings.Contains(help, "database sessions and scaffolding are unavailable") {
+		t.Fatal("lint help did not point Cassandra users to the online preview")
+	}
 	for _, args := range [][]string{
 		{"--driver", "cassandra", "lint"},
 		{"--dsn", "cassandra://user:private-password@not-a-server.invalid/keyspace", "lint"},
