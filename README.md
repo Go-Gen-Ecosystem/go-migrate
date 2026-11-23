@@ -741,7 +741,25 @@ definition. For a drop, it checks that every member sees the table as absent.
 `Resume` only finalizes the journal. If the process stopped between reservation
 and dispatch, the claim stays pending for operator investigation.
 
-## Inspect a Google Cloud Spanner DDL operation
+## Google Cloud Spanner table catalogs and DDL operations
+
+In Go, `spanner.ParseCatalog(fsys)` reads versioned GoogleSQL migrations.
+For example, `1_albums.up.sql` can contain
+
+```sql
+CREATE TABLE Albums (
+  SingerId INT64 NOT NULL,
+  AlbumId INT64,
+  Title STRING(80)
+) PRIMARY KEY (SingerId, AlbumId DESC);
+```
+
+An optional `1_albums.down.sql` contains `DROP TABLE Albums;`. Each version
+creates one table in the default schema. Use the declared spelling when
+referring to the table and its key columns. The checksum covers the canonical
+Up SQL, including column order, lengths, nullability and key direction.
+`catalog.Statement("1", migrate.Up)` returns a statement whose `SQL()`
+method renders that SQL. Compiling a catalog works offline.
 
 When submitting `UpdateDatabaseDdl`, choose an operation ID and retain the
 exact statements in order. If the response is lost, a Go caller can pass its

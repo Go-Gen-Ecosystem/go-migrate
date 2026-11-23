@@ -10,6 +10,7 @@ require (
 	github.com/aws/aws-sdk-go-v2 v1.48.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.21
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.0
+	github.com/cloudspannerecosystem/memefish v0.9.0
 	github.com/go-db2/go-db2 v0.0.0-20261116215536-929eea019401
 	github.com/go-gen-ecosystem/halolog v1.3.0
 	github.com/go-sql-driver/mysql v1.10.1
