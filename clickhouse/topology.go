@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package clickhouse inspects retained self-managed ClickHouse distributed DDL
-// evidence. It does not submit DDL or record migration history. Callers supply a
-// database/sql DB opened with the official clickhouse-go/v2 driver.
+// Package clickhouse runs versioned distributed table migrations on self-managed
+// ClickHouse with a Keeper-backed journal. It can also inspect retained DDL
+// evidence independently. Callers supply a database/sql DB opened with the
+// official clickhouse-go/v2 driver.
 package clickhouse
 
 import (
@@ -36,11 +37,13 @@ var (
 
 // Retain caller resource limits but require an error, never partial success, if
 // one is exceeded. Cached results cannot establish live membership or completion.
-const evidenceSettings = `
-SETTINGS max_result_rows = 4097, max_result_bytes = 4194304,
-use_query_cache = 0, result_overflow_mode = 'throw', read_overflow_mode = 'throw',
+const completeReadSettings = `use_query_cache = 0, result_overflow_mode = 'throw', read_overflow_mode = 'throw',
 read_overflow_mode_leaf = 'throw', timeout_overflow_mode = 'throw',
 timeout_overflow_mode_leaf = 'throw', sort_overflow_mode = 'throw'`
+
+const evidenceSettings = `
+SETTINGS max_result_rows = 4097, max_result_bytes = 4194304,
+` + completeReadSettings
 
 const topologyQuery = `SELECT toString(serverUUID()), host_name, port, shard_num, replica_num
 FROM system.clusters WHERE cluster = ?

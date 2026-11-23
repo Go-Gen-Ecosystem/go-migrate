@@ -419,8 +419,48 @@ entry yields a nonzero exit. The CLI snapshots membership at inspection time.
 Go callers can use `clickhouse.SnapshotCluster` before submitting DDL and
 pass that snapshot to `clickhouse.InspectDDL` afterwards. The report covers
 completion of the queued DDL task. Background mutations can have their own
-completion criteria. Migration execution and ClickHouse Cloud conformance are
-pending. [Distributed DDL queue](https://clickhouse.com/docs/operations/system-tables/distributed_ddl_queue)
+completion criteria. [Distributed DDL queue](https://clickhouse.com/docs/operations/system-tables/distributed_ddl_queue)
+
+### Run a versioned table migration with Keeper
+
+The Go API supports one versioned `CREATE TABLE … ON CLUSTER` or
+`DROP TABLE … ON CLUSTER` per direction and step. CREATE accepts ordinary
+`MergeTree` tables with scalar columns and an explicit `ORDER BY`. The plan
+shows the fully qualified SQL that the workers will receive.
+
+```go
+runner, err := clickhouse.NewRunner(db, "warehouse", "analytics",
+    "/gomigrate/analytics/warehouse/history", migrations)
+if err != nil {
+    return err
+}
+// An operator calls runner.Initialize(ctx) when provisioning this target.
+plan, err := runner.Plan(ctx, migrate.Up)
+if err != nil {
+    return err
+}
+// Keep reviewedID from the operator's review of plan.SQL and plan.ID.
+if reviewedID != plan.ID {
+    return migrate.ErrPlanChanged
+}
+_, err = runner.Execute(ctx, migrate.Up, reviewedID)
+return err
+```
+
+Every member must share the KeeperMap namespace, cluster definition and
+history table. Bootstrap needs permission to create that table on the cluster.
+Execution needs to inspect metadata on every member, append history and submit
+the selected DDL. Reserve changes to the journal definition, rows and Keeper
+configuration for maintenance with migration clients stopped.
+
+A durable claim precedes dispatch. `InspectClaim(ctx)` shows the outstanding
+version, dispatch token and per-host evidence. After a lost response, `Resume(ctx)`
+can finish that claim once the same queue entry reports success on every
+original target. A failed, expired or missing entry keeps the database dirty.
+The same holds for a process that dies after claiming a version and before
+submitting it. These cases require operator investigation. Conditional
+creation, callbacks, asynchronous mutations and ClickHouse Cloud fall outside
+this execution profile. [KeeperMap](https://clickhouse.com/docs/reference/engines/table-engines/special/keepermap)
 
 ## SQLite driver selection
 
