@@ -1109,6 +1109,14 @@ and `1_events.down.sql` can contain `DROP TABLE events`. The Go entry point is
 `cratedb.ParseCatalog(fsys)`. The CLI and MCP currently expose offline catalog
 validation. Online execution, history and recovery are pending.
 
+In Go, `cratedb.InspectTable(ctx, db, schema, table)` observes an existing
+single-node CrateDB deployment. For an admitted ordinary table, the result
+includes the primary-key constraint name, column definition and physical
+storage ID. On CrateDB 6.5.0, dropping and recreating a table with identical
+DDL preserved its definition and changed that storage ID. A restricted
+reader can see an empty catalog result for an existing table. Treat
+`Unknown` or an inspection error as inconclusive.
+
 ### Amazon Redshift
 
 Run `gomigrate lint --driver redshift --dir migrations` to review Redshift SQL offline.
