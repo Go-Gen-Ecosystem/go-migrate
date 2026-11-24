@@ -47,7 +47,7 @@ func (g *globals) openCockroachDB(ctx context.Context, cfg config.Config, operat
 	var catalog *cockroachdb.Catalog
 	var err error
 	if !controlOnly {
-		if err := g.cockroachDBSourceOptions(cfg); err != nil {
+		if err := g.pairedSQLSourceOptions(cfg, "CockroachDB"); err != nil {
 			return nil, err
 		}
 		catalog, err = cockroachdb.ParseCatalog(os.DirFS(cfg.Migrations.Dir))

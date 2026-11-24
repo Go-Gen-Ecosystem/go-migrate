@@ -36,6 +36,7 @@ type nativeLintProfile struct {
 // One registration selects both the structural validator and its factual text.
 // SQL risk analysis continues through migrate.Lint for every other dialect.
 var nativeLintProfiles = map[string]nativeLintProfile{
+	config.CrateDBDriver: {validate: (*globals).validateCrateDBCatalog, message: "CrateDB table catalog is valid (offline structural validation only)."},
 	config.SpannerDriver: {validate: (*globals).validateSpannerCatalog, message: "Spanner GoogleSQL table catalog is valid (offline structural validation only)."},
 	config.MongoDBDriver: {validate: func(g *globals, ctx context.Context, cfg config.Config) error {
 		_, err := g.mongoCatalog(ctx, cfg.Migrations)
@@ -56,7 +57,7 @@ func newLintCmd(g *globals) *cobra.Command {
 		Use:   "lint",
 		Short: "Analyze SQL risks or validate MongoDB, ClickHouse, Neo4j, Cassandra, ScyllaDB, CockroachDB, YugabyteDB and Spanner catalogs offline",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
-			"For redshift it analyzes SQL offline only. For firebird broad SQL risk lint remains offline; native execution uses paired table files.\n" +
+			"For cratedb it validates local table catalogs offline. For redshift it analyzes SQL offline only. For firebird broad SQL risk lint remains offline; native execution uses paired table files.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
 			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +

@@ -15,12 +15,19 @@ const RedshiftDriver = "redshift"
 // pool or suggesting that migration execution is available.
 var ErrRedshiftOffline = errors.New("the Redshift profile supports offline SQL lint only; database operations are unavailable")
 
+// CrateDBDriver selects the native CrateDB table catalog.
+const CrateDBDriver = "cratedb"
+
+// ErrCrateDBOffline identifies an attempted connection from the catalog-only profile.
+var ErrCrateDBOffline = errors.New("the CrateDB profile supports offline table catalog validation only")
+
 type offlineSQLProfile struct {
 	name string
 	err  error
 }
 
 var offlineSQLProfiles = map[string]offlineSQLProfile{
+	CrateDBDriver:  {name: "CrateDB", err: ErrCrateDBOffline},
 	RedshiftDriver: {name: "Redshift", err: ErrRedshiftOffline},
 }
 

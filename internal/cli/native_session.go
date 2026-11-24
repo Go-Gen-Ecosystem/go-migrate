@@ -42,6 +42,13 @@ func (g *globals) hasSQLSourceOptions(m config.Migrations) bool {
 	return g.remoteSource() || m.Table != "" || m.LockTimeout != 0 || m.AllowMissing || m.AllowOutOfOrder || m.BaselineOnMigrate != "" || len(m.Contexts) != 0 || len(m.Labels) != 0 || len(m.Placeholders) != 0
 }
 
+func (g *globals) pairedSQLSourceOptions(cfg config.Config, name string) error {
+	if g.hasSQLSourceOptions(cfg.Migrations) || cfg.Database.Cluster != "" {
+		return fmt.Errorf("native %s requires local paired SQL files without SQL source options, history overrides, lock settings, filters, baseline or cluster selectors: %w", name, migrate.ErrInvalidArgument)
+	}
+	return nil
+}
+
 func validateLocalNativeCatalog(ctx context.Context, dir string, validate func(fs.FS) error) error {
 	if ctx == nil || validate == nil {
 		return migrate.ErrInvalidArgument
@@ -76,6 +83,9 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
+	if strings.EqualFold(driver, config.CrateDBDriver) {
+		return fmt.Errorf("author a version_description.up.sql CREATE TABLE and optional matching .down.sql DROP TABLE, then run lint --driver cratedb: %w", migrate.ErrInvalidArgument)
+	}
 	if isYugabyteDB(driver) {
 		return yugabyteDBCreateError()
 	}

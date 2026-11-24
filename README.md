@@ -1099,6 +1099,16 @@ such as `@`. See [the Db2 example](examples/db2).
 | warning | `index-not-concurrent`, `column-type-change`, `foreign-key-not-valid`, `check-not-valid`, `set-not-null`, `rename`, `drop-table`, `drop-schema`, `drop-column`, `truncate`, `unbounded-write`, `full-table-rewrite` |
 | info | `missing-lock-timeout`, `irreversible` |
 
+### CrateDB table catalogs
+
+Run `gomigrate --driver cratedb --dir migrations lint` to validate local
+versioned pairs. Each Up file creates one table with a single-column primary
+key. An optional Down file must drop that same table. For example,
+`1_events.up.sql` can contain `CREATE TABLE events (id INTEGER PRIMARY KEY, message TEXT)`
+and `1_events.down.sql` can contain `DROP TABLE events`. The Go entry point is
+`cratedb.ParseCatalog(fsys)`. The CLI and MCP currently expose offline catalog
+validation. Online execution, history and recovery are pending.
+
 ### Amazon Redshift
 
 Run `gomigrate lint --driver redshift --dir migrations` to review Redshift SQL offline.

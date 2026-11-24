@@ -46,7 +46,7 @@ func (g *globals) openYugabyteDB(ctx context.Context, cfg config.Config, operati
 	var catalog *yugabytedb.Catalog
 	var err error
 	if !controlOnly {
-		if err := g.yugabyteDBSourceOptions(cfg); err != nil {
+		if err := g.pairedSQLSourceOptions(cfg, "YugabyteDB"); err != nil {
 			return nil, err
 		}
 		catalog, err = yugabytedb.ParseCatalog(os.DirFS(cfg.Migrations.Dir))

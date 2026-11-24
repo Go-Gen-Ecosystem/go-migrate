@@ -60,7 +60,7 @@ func databaseSettings(db Database, o Overrides, explicit bool, lookup lookupEnv)
 // nativeFixedTableCatalog identifies profiles whose fixed-table catalogs retain
 // unsupported execution selectors for validation and use native URI fields.
 func nativeFixedTableCatalog(driver string) bool {
-	return strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || pgWireProfile(driver) != nil || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
+	return strings.EqualFold(driver, CrateDBDriver) || strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || pgWireProfile(driver) != nil || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
 }
 
 func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use) error {
@@ -97,7 +97,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
-	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver} {
+	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver, CrateDBDriver} {
 		if strings.EqualFold(strings.TrimSpace(name), native) {
 			name = native
 			break
@@ -201,6 +201,9 @@ func (db *Database) selectNativeURIFields(priority source) {
 }
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
+	if strings.EqualFold(db.Driver, CrateDBDriver) && (flag != "" || db.Cluster != "") {
+		return ErrCrateDBOffline
+	}
 	if strings.EqualFold(db.Driver, SpannerDriver) && (flag != "" || db.Cluster != "") {
 		return ErrSpannerConfig
 	}

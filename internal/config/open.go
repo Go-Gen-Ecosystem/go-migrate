@@ -238,6 +238,8 @@ func inferDriver(dsn string) string {
 		return YugabyteDBDriver
 	case strings.HasPrefix(lower, "cockroachdb://"):
 		return CockroachDBDriver
+	case strings.HasPrefix(lower, "cratedb://"):
+		return CrateDBDriver
 	case strings.HasPrefix(lower, "redshift://"):
 		return RedshiftDriver
 	case strings.HasPrefix(lower, "firebird://"):
