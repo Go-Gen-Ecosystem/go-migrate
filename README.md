@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, ScyllaDB vnode keyspaces, CockroachDB and Firebird 5 through the CLI, Go API and MCP.
+The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5 and YugabyteDB YSQL through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -873,6 +873,29 @@ CREATE and went offline before the runner received its acknowledgement.
 A second node found the table and the pending claim. Resuming the same
 token twice left one applied migration and preserved the inserted row.
 
+### Review a YSQL migration from the CLI or MCP
+
+Set `GOMIGRATE_DSN` to a native URI such as
+`yugabytedb://migrator@db.example.com:5433/inventory?gomigrate_schema=billing`.
+The connection uses verified TLS by default. The database path and existing
+application schema are required. Keep credentials out of command arguments.
+
+```sh
+gomigrate --driver yugabytedb --dir migrations lint
+gomigrate bootstrap
+gomigrate --dir migrations -o json up --sql
+gomigrate --dir migrations up --expect-plan "$REVIEWED_UP_PLAN_ID"
+gomigrate --dir migrations validate
+```
+
+Review one version at a time. Use `down --sql` to obtain a separate
+rollback plan ID. For MCP, the operator starts the server with
+`mcp --approve-apply "$REVIEWED_UP_PLAN_ID"` or grants a rollback with
+`--approve-rollback`. Each grant covers one execution attempt. After
+an interrupted operation, run `inspect-claim` and then
+`resume --token TOKEN` against the same target. Both recovery commands
+work without the original migration directory.
+
 ## CockroachDB table catalogs
 
 The Go package `cockroachdb` reads pairs such as `1_accounts.up.sql` and
@@ -939,7 +962,7 @@ connection URI. Keep credentials out of command arguments.
 ```sh
 gomigrate lint --driver cockroachdb --dir migrations
 gomigrate bootstrap
-gomigrate --dir migrations --json up --sql
+gomigrate --dir migrations -o json up --sql
 gomigrate --dir migrations up --expect-plan "$REVIEWED_UP_PLAN_ID"
 gomigrate --dir migrations validate
 ```

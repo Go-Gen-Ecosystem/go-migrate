@@ -70,6 +70,11 @@ func newInitCmd(g *globals) *cobra.Command {
 					dsn = "firebird://localhost/example"
 				}
 				body = fmt.Sprintf("database:\n  driver: firebird\n  dsn: %s\n  user: ${FIREBIRD_USER}\n  password: ${FIREBIRD_PASSWORD}\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
+			case isYugabyteDB(driver):
+				if !cmd.Flags().Changed("init-dsn") {
+					dsn = "yugabytedb://localhost:5433/app?gomigrate_schema=public&sslmode=verify-full"
+				}
+				body = fmt.Sprintf("database:\n  driver: yugabytedb\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
 			case isCockroachDB(driver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "cockroachdb://localhost:26257/app?gomigrate_schema=public&sslmode=verify-full"
@@ -107,7 +112,7 @@ func newInitCmd(g *globals) *cobra.Command {
 					p.printf("Created %s and %s/\nNext: configure Firebird 5 database and credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql. Use receipt --plan-id after an uncertain commit.\n", path, dir)
 					return
 				}
-				if isCockroachDB(driver) {
+				if isCockroachDB(driver) || isYugabyteDB(driver) {
 					p.printf("Created %s and %s/\nNext: configure your database, gomigrate_schema and TLS credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql.\n", path, dir)
 					return
 				}

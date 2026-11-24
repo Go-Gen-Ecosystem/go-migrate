@@ -159,8 +159,10 @@ func Resolve(db Database) (string, string, error) {
 	if firebirdSelected(db.Driver, db.DSN) {
 		return "", "", ErrFirebirdConfig
 	}
-	if cockroachDBSelected(db.Driver, db.DSN) {
-		return "", "", ErrCockroachDBConfig
+	for _, driver := range []string{db.Driver, inferDriver(db.DSN)} {
+		if profile := pgWireProfile(driver); profile != nil {
+			return "", "", profile.invalid
+		}
 	}
 	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
 		return "", "", err
@@ -232,6 +234,8 @@ func inferDriver(dsn string) string {
 	switch {
 	case strings.HasPrefix(lower, "spanner://"):
 		return SpannerDriver
+	case strings.HasPrefix(lower, "yugabytedb://"):
+		return YugabyteDBDriver
 	case strings.HasPrefix(lower, "cockroachdb://"):
 		return CockroachDBDriver
 	case strings.HasPrefix(lower, "redshift://"):

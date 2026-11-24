@@ -66,6 +66,7 @@ var nativeProfiles = map[string]nativeProfile{
 	config.CassandraDriver:   {name: "Cassandra", sqlPreview: true, previewLanguage: "CQL"},
 	config.ScyllaDBDriver:    {name: "ScyllaDB", sqlPreview: true, previewLanguage: "CQL"},
 	config.CockroachDBDriver: {name: "CockroachDB", sqlPreview: true, previewLanguage: "SQL"},
+	config.YugabyteDBDriver:  {name: "YugabyteDB", sqlPreview: true, previewLanguage: "YSQL"},
 	config.FirebirdDriver:    {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
 }
 
@@ -75,6 +76,9 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
+	if isYugabyteDB(driver) {
+		return yugabyteDBCreateError()
+	}
 	if isSpanner(driver) {
 		return spannerCreateError()
 	}

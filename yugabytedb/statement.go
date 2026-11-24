@@ -9,6 +9,7 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/nativecatalog"
+	"github.com/go-gen-ecosystem/go-migrate/internal/pgwirename"
 	"github.com/go-gen-ecosystem/go-migrate/internal/tableddl"
 )
 
@@ -110,25 +111,11 @@ func statementType(name string) bool {
 	return name != "" && canonical == name
 }
 
-func statementIdentifier(name string) bool {
-	if len(name) == 0 || len(name) > 63 {
-		return false
-	}
-	for i := range len(name) {
-		c := name[i]
-		if c != '_' && (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (i == 0 || c < '0' || c > '9') {
-			return false
-		}
-	}
-	return true
-}
+func statementIdentifier(name string) bool { return pgwirename.ValidIdentifier(name) }
 func statementProtected(name string) bool {
 	return strings.HasPrefix(strings.ToLower(name), "gomigrate_")
 }
-func reservedObject(name string) bool {
-	n := strings.ToLower(name)
-	return strings.HasPrefix(n, "pg_") || strings.HasPrefix(n, "yb_") || statementProtected(n)
-}
+func reservedObject(name string) bool { return pgwirename.YugabyteReservedObject(name) }
 func reservedColumn(name string) bool {
 	switch strings.ToLower(name) {
 	case "oid", "tableoid", "xmin", "cmin", "xmax", "cmax", "ctid", "ybctid":
@@ -156,7 +143,7 @@ func statementReserved(name string) bool {
 // coordinator namespaces and caller mutations fail closed. This renders SQL
 // only; it does not execute or certify an installation.
 func (s Statement) SQL(schema string) (string, error) {
-	if !statementIdentifier(schema) || reservedObject(schema) || strings.EqualFold(schema, "information_schema") || !s.valid() {
+	if !validSchema(schema) || !s.valid() {
 		return "", errStatementSyntax
 	}
 	return s.definition().RenderWithTypes(`"`+schema+`".`, typeSQL), nil

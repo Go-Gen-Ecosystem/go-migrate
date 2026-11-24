@@ -18,6 +18,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
 	"github.com/go-gen-ecosystem/go-migrate/scylladb"
 	"github.com/go-gen-ecosystem/go-migrate/spanner"
+	"github.com/go-gen-ecosystem/go-migrate/yugabytedb"
 )
 
 // This file defines the machine-readable contract shared by `--output json`
@@ -64,6 +65,7 @@ var cliCodes = []struct {
 	{config.ErrCassandraConfig, "invalid_argument"},
 	{config.ErrScyllaDBConfig, "invalid_argument"},
 	{config.ErrCockroachDBConfig, "invalid_argument"},
+	{config.ErrYugabyteDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
 	{config.ErrFirebirdConfig, "invalid_argument"},
 	{config.ErrSpannerConfig, "invalid_argument"},
@@ -105,6 +107,9 @@ func errorCodes(err error) []string {
 		{scylladb.ErrTopology, "scylladb_topology_unavailable"},
 		{scylladb.ErrEvidence, "scylladb_schema_unverified"},
 		{cockroachdb.ErrControlState, "cockroachdb_control_state"},
+		{yugabytedb.ErrControlState, "yugabytedb_control_state"},
+		{yugabytedb.ErrEvidence, "yugabytedb_schema_unverified"},
+		{yugabytedb.ErrDatabase, "yugabytedb_database_unavailable"},
 		{firebird.ErrControlState, "firebird_control_state"},
 		{firebird.ErrEvidence, "firebird_schema_unverified"},
 		{firebird.ErrCoordinatorBusy, "firebird_coordinator_busy"},

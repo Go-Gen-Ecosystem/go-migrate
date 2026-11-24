@@ -34,7 +34,7 @@ var (
 
 var directiveLine = regexp.MustCompile(`(?im)^\s*--\s*\+(?:migrate|goose)\b`)
 
-const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra and ScyllaDB table CQL and native CockroachDB and Firebird table SQL.
+const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra and ScyllaDB table CQL and native CockroachDB, YugabyteDB and Firebird table SQL.
 The redshift SQL profile supports offline lint only.
 Safe workflow: call status; author changes with create_migration; check them with lint;
 call plan to get the ordered SQL, canonical Cypher, CQL or Extended JSON commands and target-bound plan_id for review.
@@ -43,6 +43,7 @@ ClickHouse uses the restricted local catalog and advances one distributed DDL st
 Neo4j schema files are authored manually; execution advances one schema statement per approved plan.
 Cassandra and ScyllaDB CQL files are authored manually; execution advances one qualified table change per approved plan. Scaffolding and claim cancellation are unsupported.
 CockroachDB uses manually authored paired .up.sql/.down.sql table files and advances one statement per approved plan; lint is structural only. Its token-bound claim recovery is operator-only.
+YugabyteDB uses manually authored paired YSQL table files and executes one nontransactional statement per approved plan. Lint is structural only. Bootstrap and token-bound claim inspection and resume are operator-only; an uncertain statement is never replayed automatically.
 Spanner executes one reviewed GoogleSQL table statement. The operator startup --preserve-ddl selects CREATE policy; agents cannot change ownership mode. Preserved installations never automatically roll back. Bootstrap and claim recovery remain operator-only CLI operations.
 Firebird executes one reviewed paired table statement atomically; broad offline SQL lint remains available. Author native pairs manually. Operators can inspect commit receipts with the CLI receipt command.
 Only the operator can bootstrap native control state or inspect, resume or cancel claims through the CLI; no agent tool does so.
@@ -132,7 +133,7 @@ func newMCPServer(g *globals, version string, grant *mcpGrant) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "plan", Annotations: readOnly,
 		Description: "Dry run: migrations, exact ordered SQL, native Neo4j Cypher, Cassandra/ScyllaDB CQL or MongoDB Extended JSON commands, and the plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
 	mcp.AddTool(s, &mcp.Tool{Name: "lint", Annotations: readOnly,
-		Description: "Static risk analysis of SQL; native MongoDB, ClickHouse, Neo4j, Cassandra, ScyllaDB and CockroachDB profiles validate their local catalogs structurally without execution or online completion checks. Needs no database."}, t.lint)
+		Description: "Static risk analysis of SQL; native MongoDB, ClickHouse, Neo4j, Cassandra, ScyllaDB, CockroachDB and YugabyteDB profiles validate their local catalogs structurally without execution or online completion checks. Needs no database."}, t.lint)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_migration", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)},
 		Description: "Write a new migration file with the given up and down SQL, then validate and lint it. Does not touch the database."}, t.create)
 	mcp.AddTool(s, &mcp.Tool{Name: "apply", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},

@@ -52,7 +52,7 @@ func TestNativeRecoveryCapabilitiesPreserveLegacyAndRequireExactTokens(t *testin
 	if err := resumeNativeClaim(t.Context(), &session{native: native}, token); err != nil || native.token != token {
 		t.Fatalf("reviewed token changed: %v", err)
 	}
-	for _, driver := range []string{config.CockroachDBDriver, config.Neo4jDriver, config.CassandraDriver, config.ScyllaDBDriver, config.ClickHouseDriver} {
+	for _, driver := range []string{config.CockroachDBDriver, config.YugabyteDBDriver, config.Neo4jDriver, config.CassandraDriver, config.ScyllaDBDriver, config.ClickHouseDriver} {
 		var out, stderr bytes.Buffer
 		code := Run(t.Context(), "test", []string{"--driver", driver, "--dsn", "${UNUSED_RECOVERY_DSN}", "-o", "json", "resume", "--token", "invalid-private-token"}, &out, &stderr, func(name string) (string, bool) {
 			if name == "UNUSED_RECOVERY_DSN" {
@@ -83,6 +83,7 @@ func TestNativeTokenRecoveryConfirmsOnlyItsReceipt(t *testing.T) {
 		absent string
 	}{
 		{&tokenClaimFixture{}, config.CockroachDBDriver, "resumed", "dirty"},
+		{&yugabyteDBSession{}, config.YugabyteDBDriver, "resumed", "dirty"},
 		{&legacyClaimFixture{}, config.CassandraDriver, "dirty", "resumed"},
 	} {
 		var out bytes.Buffer

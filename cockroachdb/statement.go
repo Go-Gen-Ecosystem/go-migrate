@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
-	"github.com/go-gen-ecosystem/go-migrate/internal/cockroachname"
 	"github.com/go-gen-ecosystem/go-migrate/internal/nativecatalog"
+	"github.com/go-gen-ecosystem/go-migrate/internal/pgwirename"
 	"github.com/go-gen-ecosystem/go-migrate/internal/tableddl"
 )
 
@@ -62,7 +62,7 @@ func statementType(name string) bool {
 }
 
 func statementIdentifier(name string) bool {
-	return cockroachname.ValidIdentifier(name)
+	return pgwirename.ValidIdentifier(name)
 }
 
 func statementProtected(name string) bool {

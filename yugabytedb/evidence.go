@@ -69,7 +69,7 @@ func inspectTarget(ctx context.Context, conn *sql.Conn, schema string) (targetEv
 }
 
 func readTarget(ctx context.Context, q evidenceQuerier, schema string) (targetEvidence, error) {
-	if !statementIdentifier(schema) || reservedObject(schema) || strings.EqualFold(schema, "information_schema") {
+	if !validSchema(schema) {
 		return targetEvidence{}, errors.Join(ErrEvidence, migrate.ErrApprovalTarget)
 	}
 	var raw string

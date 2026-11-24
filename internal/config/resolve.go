@@ -60,7 +60,7 @@ func databaseSettings(db Database, o Overrides, explicit bool, lookup lookupEnv)
 // nativeFixedTableCatalog identifies profiles whose fixed-table catalogs retain
 // unsupported execution selectors for validation and use native URI fields.
 func nativeFixedTableCatalog(driver string) bool {
-	return strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || strings.EqualFold(driver, CockroachDBDriver) || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
+	return strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || pgWireProfile(driver) != nil || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
 }
 
 func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use) error {
@@ -90,14 +90,14 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 			if inferred == ClickHouseDriver && strings.EqualFold(profile, ClickHouseCloudDriver) {
 				inferred = ClickHouseCloudDriver
 			}
-			if inferred == "postgres" && strings.EqualFold(strings.TrimSpace(profile), CockroachDBDriver) {
-				inferred = CockroachDBDriver
+			if pg := pgWireProfile(profile); inferred == "postgres" && pg != nil {
+				inferred = pg.driver
 			}
 		}
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
-	for _, native := range []string{CockroachDBDriver, FirebirdDriver, SpannerDriver} {
+	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver} {
 		if strings.EqualFold(strings.TrimSpace(name), native) {
 			name = native
 			break
@@ -187,7 +187,8 @@ func (db *Database) selectNativeURIFields(priority source) {
 	if err != nil {
 		return
 	}
-	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || isScyllaDBScheme(u.Scheme) || u.Scheme == "firebird" || strings.EqualFold(db.Driver, CockroachDBDriver) && (u.Scheme == "cockroachdb" || u.Scheme == "postgres" || u.Scheme == "postgresql")
+	pg := pgWireProfile(db.Driver)
+	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || isScyllaDBScheme(u.Scheme) || u.Scheme == "firebird" || pg != nil && pg.acceptsScheme(u.Scheme)
 	if !recognized {
 		return
 	}
@@ -209,8 +210,8 @@ func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
 	if strings.EqualFold(db.Driver, FirebirdDriver) && (flag != "" || db.Cluster != "") {
 		return ErrFirebirdConfig
 	}
-	if strings.EqualFold(db.Driver, CockroachDBDriver) && (flag != "" || db.Cluster != "") {
-		return ErrCockroachDBConfig
+	if pg := pgWireProfile(db.Driver); pg != nil && (flag != "" || db.Cluster != "") {
+		return pg.invalid
 	}
 	if strings.EqualFold(db.Driver, CassandraDriver) && (flag != "" || db.Cluster != "") {
 		return errors.New("the Cassandra CQL catalog does not accept a cluster selector")

@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/fieldhash"
+	"github.com/go-gen-ecosystem/go-migrate/internal/pgwirename"
 	"github.com/go-gen-ecosystem/go-migrate/internal/source"
 )
 
@@ -30,9 +30,7 @@ func (pendingClaimError) Error() string {
 }
 func (pendingClaimError) Unwrap() error         { return migrate.ErrDirty }
 func validDirection(dir migrate.Direction) bool { return dir == migrate.Up || dir == migrate.Down }
-func validSchema(s string) bool {
-	return statementIdentifier(s) && !reservedObject(s) && !strings.EqualFold(s, "information_schema")
-}
+func validSchema(s string) bool                 { return pgwirename.ValidYugabyteSchema(s) }
 func identityOf(e tableEvidence) tableIdentity {
 	return tableIdentity{OID: e.OID, RelFileNode: e.RelFileNode, Fingerprint: e.Fingerprint, Marker: e.Marker}
 }

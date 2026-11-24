@@ -118,7 +118,7 @@ func TestCockroachURISelectsVerifiedTargetAndExplicitCredentials(t *testing.T) {
 		{dsn: "postgresql://fixture@[::1]:5544/app?gomigrate_schema=public&sslmode=disable", host: "::1", database: "app", schema: "public", user: "fixture", port: 5544, plain: true},
 		{dsn: "cockroachdb://us%40er:p%3Ass%24@db.example/app?gomigrate_schema=public", host: "db.example", database: "app", schema: "public", user: "us@er", password: "p:ss$", port: 26257},
 	} {
-		cfg, schema, err := cockroachDBConfig(Database{Driver: CockroachDBDriver, DSN: tc.dsn})
+		cfg, schema, err := cockroachProfile.config(Database{Driver: CockroachDBDriver, DSN: tc.dsn})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +132,7 @@ func TestCockroachURISelectsVerifiedTargetAndExplicitCredentials(t *testing.T) {
 			t.Fatal("private schema selector sent to server")
 		}
 	}
-	cfg, _, err := cockroachDBConfig(Database{Driver: CockroachDBDriver, DSN: "cockroachdb://db.example/app?gomigrate_schema=public", User: "yaml-user", Password: "yaml-password", ConnectTimeout: 123 * time.Millisecond})
+	cfg, _, err := cockroachProfile.config(Database{Driver: CockroachDBDriver, DSN: "cockroachdb://db.example/app?gomigrate_schema=public", User: "yaml-user", Password: "yaml-password", ConnectTimeout: 123 * time.Millisecond})
 	if err != nil || cfg.User != "yaml-user" || cfg.Password != "yaml-password" || cfg.ConnectTimeout != 123*time.Millisecond {
 		t.Fatal("explicit YAML credentials or timeout lost")
 	}
@@ -175,13 +175,13 @@ func TestCockroachDoesNotImportAmbientTargetOrTLSFiles(t *testing.T) {
 	for key, value := range map[string]string{"PGHOST": "private-host", "PGPORT": "1", "PGDATABASE": "private-db", "PGPASSWORD": "private-password", "PGPASSFILE": "private-passfile", "PGSSLMODE": "disable", "PGSSLCERT": "private-cert", "PGSSLKEY": "private-key", "PGSSLROOTCERT": "private-root", "PGOPTIONS": "-c search_path=private", "PGAPPNAME": "private-app"} {
 		t.Setenv(key, value)
 	}
-	cfg, _, err := cockroachDBConfig(Database{Driver: CockroachDBDriver, DSN: "cockroachdb://fixture@db.example/app?gomigrate_schema=public"})
+	cfg, _, err := cockroachProfile.config(Database{Driver: CockroachDBDriver, DSN: "cockroachdb://fixture@db.example/app?gomigrate_schema=public"})
 	if err != nil || cfg.Host != "db.example" || cfg.Port != 26257 || cfg.Database != "app" || cfg.Password != "" || cfg.TLSConfig == nil || cfg.TLSConfig.InsecureSkipVerify || !reflect.DeepEqual(cfg.RuntimeParams, map[string]string{"application_name": "gomigrate"}) {
 		t.Fatalf("ambient settings affected verified target: %v", err)
 	}
 	for _, key := range []string{"PGSERVICE", "PGSERVICEFILE"} {
 		t.Setenv(key, "private-service")
-		if _, _, err := cockroachDBConfig(Database{Driver: CockroachDBDriver, DSN: "cockroachdb://fixture@db.example/app?gomigrate_schema=public"}); !errors.Is(err, ErrCockroachDBConfig) || strings.Contains(err.Error(), "private-service") {
+		if _, _, err := cockroachProfile.config(Database{Driver: CockroachDBDriver, DSN: "cockroachdb://fixture@db.example/app?gomigrate_schema=public"}); !errors.Is(err, ErrCockroachDBConfig) || strings.Contains(err.Error(), "private-service") {
 			t.Fatalf("ambient service accepted/leaked: %v", err)
 		}
 		t.Setenv(key, "")

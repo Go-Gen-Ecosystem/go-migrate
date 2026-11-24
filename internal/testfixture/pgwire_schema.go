@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-gen-ecosystem/go-migrate/internal/cockroachname"
+	"github.com/go-gen-ecosystem/go-migrate/internal/pgwirename"
 )
 
 // PGWireSchemaFixture identifies a newly provisioned, privately owned schema.
@@ -39,12 +39,12 @@ func YugabyteSchema(t *testing.T, prefix string, applicationTables ...string) PG
 
 func ownedPGWireSchema(t *testing.T, db *sql.DB, prefix string, applicationTables []string) PGWireSchemaFixture {
 	t.Helper()
-	if !cockroachname.ValidIdentifier(prefix) || len(prefix)+32 > 63 {
+	if !pgwirename.ValidIdentifier(prefix) || len(prefix)+32 > 63 {
 		t.Fatal("invalid owned PG-wire schema prefix")
 	}
 	allowed := map[string]bool{"fixture_owner": true, "gomigrate_control": true}
 	for _, name := range applicationTables {
-		if !cockroachname.ValidIdentifier(name) || allowed[name] {
+		if !pgwirename.ValidIdentifier(name) || allowed[name] {
 			t.Fatal("invalid or duplicate owned PG-wire application table")
 		}
 		allowed[name] = true
