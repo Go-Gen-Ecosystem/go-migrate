@@ -845,6 +845,34 @@ INSERT and a CREATE removed the row and left the table in place. YugabyteDB
 documents transaction-block DDL as an early-access option that is disabled
 by default. [YSQL transactional DDL](https://docs.yugabyte.com/stable/architecture/transactions/transactional-ddl/)
 
+Use `yugabytedb.NewRunner(db, schema, catalog)` with a pgx v5
+`database/sql` pool connected to the writable YSQL database. The native
+profile operates on ordinary, non-colocated tables with default hash
+distribution and one primary-key column. Reserve changes to the coordinator
+and application schema for cooperating migration writers during execution.
+
+Call `Initialize(ctx)` to create the coordinator in an existing schema.
+`Plan(ctx, migrate.Up)` returns the exact SQL, including the name of the
+primary-key constraint that identifies this installation. Pass its ID to
+`Execute(ctx, migrate.Up, plan.ID)` while the plan is current. The runner
+holds a session advisory lock while recording the claim, submitting DDL and
+verifying the result. A Down plan checks the recorded physical table and
+primary-key constraint before it can approve a drop.
+
+If a reply is lost, open a fresh runner on the same target. A nil catalog
+is sufficient for `InspectClaim(ctx)` and `Resume(ctx, claim.Token)`.
+Resume records a proven outcome without resending DDL. If a claimed CREATE
+has no matching table, the claim stays pending for investigation. An
+interrupted bootstrap that left an empty control table also requires
+operator inspection. Keep unrelated schema writers out of the DDL window
+because an administrator can replace an object between verification and
+the next server request.
+
+In a local three-node YugabyteDB 2026.1.3.0 cluster, one node committed the
+CREATE and went offline before the runner received its acknowledgement.
+A second node found the table and the pending claim. Resuming the same
+token twice left one applied migration and preserved the inserted row.
+
 ## CockroachDB table catalogs
 
 The Go package `cockroachdb` reads pairs such as `1_accounts.up.sql` and

@@ -268,6 +268,12 @@ func (s Definition[C]) Render(prefix string) string {
 // an optional dialect-specific renderer for each already validated type name.
 // A nil renderer preserves the canonical column type spelling.
 func (s Definition[C]) RenderWithTypes(prefix string, renderType func(string) string) string {
+	return s.RenderWithConstraint(prefix, renderType, "")
+}
+
+// RenderWithConstraint gives the primary key an explicit constraint name.
+// An empty name leaves naming to the database.
+func (s Definition[C]) RenderWithConstraint(prefix string, renderType func(string) string, primaryConstraint string) string {
 	name := prefix + `"` + s.Table + `"`
 	if !s.Create {
 		return "DROP TABLE " + name
@@ -293,7 +299,13 @@ func (s Definition[C]) RenderWithTypes(prefix string, renderType func(string) st
 			b.WriteString(" NOT NULL")
 		}
 	}
-	b.WriteString(`, PRIMARY KEY ("`)
+	b.WriteString(", ")
+	if primaryConstraint != "" {
+		b.WriteString(`CONSTRAINT "`)
+		b.WriteString(strings.ReplaceAll(primaryConstraint, `"`, `""`))
+		b.WriteString(`" `)
+	}
+	b.WriteString(`PRIMARY KEY ("`)
 	b.WriteString(s.PrimaryKey)
 	b.WriteString(`"))`)
 	return b.String()
