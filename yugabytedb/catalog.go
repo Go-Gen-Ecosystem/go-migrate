@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package yugabytedb compiles local versioned YugabyteDB YSQL table catalogs.
-// It does not execute migrations or assert PostgreSQL execution semantics.
+// Package yugabytedb plans and executes versioned table migrations on
+// non-colocated YugabyteDB YSQL databases. Each approved plan covers one
+// statement. If a DDL result is uncertain, [Runner.InspectClaim] and
+// [Runner.Resume] reconcile the recorded claim with the physical table.
 package yugabytedb
 
 import (
