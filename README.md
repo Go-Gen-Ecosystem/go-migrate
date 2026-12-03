@@ -1149,8 +1149,15 @@ reader can see an empty catalog result for an existing table. Treat
 migrations without a database connection. Each `<version>_<name>.up.sql`
 creates one table with an integer or text primary key. Its optional matching
 `.down.sql` drops that table. The same validation is available through MCP
-`lint` and the Go API `rqlite.ParseCatalog(fsys)`. This profile currently
-supports offline validation only.
+`lint` and the Go API `rqlite.ParseCatalog(fsys)`.
+
+In Go, `rqlite.NewClient(endpoint, httpClient)` provides read-only inspection.
+`client.InspectTable(ctx, name)` requests a strong read of `main.sqlite_schema`
+and returns the stored definition of a table or view. A successful result with
+`Exists == false` means the name had no table or view at the time of that read.
+An error leaves the result inconclusive. An identical definition can belong to
+a replacement table. The CLI and MCP currently support offline lint only for
+rqlite.
 
 ### Amazon Redshift
 

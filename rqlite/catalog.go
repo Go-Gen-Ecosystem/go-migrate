@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package rqlite compiles a conservative SQLite main-database table catalog.
-// It does not connect to rqlite or certify cluster execution or durability.
+// Package rqlite compiles a conservative SQLite main-database table catalog
+// and inspects observed schema metadata through strong read-only HTTP queries.
+// Neither operation certifies cluster identity, execution or durability.
 package rqlite
 
 import (

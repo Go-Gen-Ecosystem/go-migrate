@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -47,6 +48,10 @@ func TestCatalogNativeRoundTrip(t *testing.T) {
 	transport := &http.Transport{}
 	client := http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	t.Cleanup(transport.CloseIdleConnections)
+	reader, err := rqlite.NewClient(endpoint, &client)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sql := func(path string, stmts ...any) ([]rqliteResult, error) {
 		data, err := json.Marshal(stmts)
 		if err != nil {
@@ -114,6 +119,16 @@ func TestCatalogNativeRoundTrip(t *testing.T) {
 		return q
 	}
 	create, drop := render(migrate.Up), render(migrate.Down)
+	inspect := func(name, kind string) rqlite.TableObservation {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		got, err := reader.InspectTable(ctx, strings.ToUpper(name))
+		if err != nil || got.Kind != kind || got.Exists != (kind != "") {
+			t.Fatalf("strong inspection of %s: got %+v, %v", name, got, err)
+		}
+		return got
+	}
 	const read = "/db/query?level=strong"
 	const write = "/db/execute?transaction"
 	count := []any{"SELECT count(*) FROM main.sqlite_schema WHERE name = ? COLLATE NOCASE", name}
@@ -148,6 +163,9 @@ func TestCatalogNativeRoundTrip(t *testing.T) {
 	if _, err := sql(write, create, []any{"INSERT INTO main." + name + " (id,owner) VALUES (1,?)", token}); err != nil {
 		t.Fatal(err)
 	}
+	if table := inspect(name, "table"); !strings.Contains(table.SQL, name) {
+		t.Fatalf("missing table name in observed definition: %q", table.SQL)
+	}
 	rows, err = sql(read, owner)
 	if err != nil || rows[0].scalar() != token {
 		t.Fatalf("compiled CREATE did not preserve an independently read row: %v", err)
@@ -158,5 +176,35 @@ func TestCatalogNativeRoundTrip(t *testing.T) {
 	rows, err = sql(read, count)
 	if err != nil || rows[0].scalar() != float64(0) {
 		t.Fatalf("compiled DROP left the table present: %v", err)
+	}
+	inspect(name, "")
+
+	// A view occupies the same name a pending CREATE TABLE would require.
+	viewDDL := "CREATE VIEW " + name + " AS SELECT '" + token + "' AS owner"
+	t.Logf("register view main.%s; remove only after verifying its exact definition", name)
+	t.Cleanup(func() {
+		rows, err := sql(read, []any{"SELECT sql FROM main.sqlite_schema WHERE type='view' AND name=?", name})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if len(rows[0].Values) == 0 {
+			return
+		}
+		if rows[0].scalar() != viewDDL {
+			t.Error("retained view with unexpected definition")
+			return
+		}
+		if _, err := sql(write, "DROP VIEW main."+name); err != nil {
+			t.Error(err)
+			return
+		}
+		inspect(name, "")
+	})
+	if _, err := sql(write, viewDDL); err != nil {
+		t.Fatal(err)
+	}
+	if view := inspect(name, "view"); view.SQL != viewDDL {
+		t.Fatalf("observed view SQL %q, want %q", view.SQL, viewDDL)
 	}
 }
