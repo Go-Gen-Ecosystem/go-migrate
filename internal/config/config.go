@@ -61,6 +61,7 @@ type Database struct {
 	spannerEndpoint       string
 	spannerEndpointSet    bool
 	spannerLegacyEmulator bool
+	sqlcipherKey          func() string
 }
 
 // Migrations configures the migration run.

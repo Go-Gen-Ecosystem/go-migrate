@@ -19,6 +19,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
 	"github.com/go-gen-ecosystem/go-migrate/scylladb"
 	"github.com/go-gen-ecosystem/go-migrate/spanner"
+	"github.com/go-gen-ecosystem/go-migrate/sqlcipher"
 	"github.com/go-gen-ecosystem/go-migrate/yugabytedb"
 )
 
@@ -73,6 +74,9 @@ var cliCodes = []struct {
 	{config.ErrFirebirdConfig, "invalid_argument"},
 	{config.ErrSpannerConfig, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
+	{sqlcipher.ErrInvalidConfig, "invalid_argument"},
+	{sqlcipher.ErrUnsupported, "sqlcipher_unsupported"},
+	{sqlcipher.ErrKeyDenied, "sqlcipher_key_denied"},
 	{errNoMigrationsDir, "no_migrations_dir"},
 	{ErrPending, "pending"},
 	{ErrLintFailed, "lint_failed"},

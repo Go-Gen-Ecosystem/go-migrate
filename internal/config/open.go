@@ -56,6 +56,9 @@ func open(ctx context.Context, db Database, withEndpoint bool) (*sql.DB, string,
 	if err != nil {
 		return nil, "", "", err
 	}
+	if sqlcipherSelected(db) {
+		return openSQLCipher(ctx, db, dsn)
+	}
 	poolName := name
 	if name == dialect.SQLite && sqliteCGOSelected(db) {
 		poolName = SQLiteCGODriver
@@ -150,6 +153,13 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if sqlcipherSelected(db) {
+		path, err := sqlcipherPath(db)
+		if err != nil {
+			return "", "", err
+		}
+		return dialect.SQLite, path, nil
+	}
 	if strings.EqualFold(strings.TrimSpace(db.Driver), RQLiteDriver) || inferDriver(db.DSN) == RQLiteDriver {
 		return "", "", ErrRQLiteConfig
 	}
@@ -235,6 +245,8 @@ func inferDriver(dsn string) string {
 		}
 	}
 	switch {
+	case strings.HasPrefix(lower, "sqlcipher:"):
+		return SQLCipherDriver
 	case strings.HasPrefix(lower, "spanner://"):
 		return SpannerDriver
 	case strings.HasPrefix(lower, "yugabytedb://"):

@@ -64,6 +64,12 @@ func newInitCmd(g *globals) *cobra.Command {
 			// Quote values so a DSN containing ':', '#' or '*' stays one YAML scalar.
 			body := fmt.Sprintf(config.Template, strconv.Quote(driver), strconv.Quote(dsn), strconv.Quote(dir))
 			switch {
+			case strings.EqualFold(driver, config.SQLCipherDriver):
+				_, path, err := config.Resolve(config.Database{Driver: config.SQLCipherDriver, DSN: dsn})
+				if err != nil {
+					return err
+				}
+				body = fmt.Sprintf("# Requires a CGO binary built with -tags libsqlite3,sqlite_omit_load_extension and linked to SQLCipher.\n# Supply the key only through the operator environment GOMIGRATE_SQLCIPHER_KEY.\ndatabase:\n  driver: sqlcipher\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(path), strconv.Quote(dir))
 			case strings.EqualFold(driver, config.RQLiteDriver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "rqlite://localhost:4001"
@@ -109,6 +115,10 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			p := newPrinter(cmd, g)
 			p.emit(map[string]string{"config": path, "dir": dir}, func() {
+				if strings.EqualFold(driver, config.SQLCipherDriver) {
+					p.printf("Created %s and %s/\nNext: use a CGO binary built with -tags libsqlite3,sqlite_omit_load_extension and linked to SQLCipher; supply GOMIGRATE_SQLCIPHER_KEY through the operator environment. The ordinary binary does not fall back to plaintext SQLite. Author SQL migrations, run lint without a key, then review up --sql and execute with --expect-plan.\n", path, dir)
+					return
+				}
 				if strings.EqualFold(driver, config.RQLiteDriver) {
 					p.printf("Created %s and %s/\nNext: configure the rqlite HTTPS endpoint (rqlite:// is a TLS alias; HTTP loopback requires driver: rqlite), GOMIGRATE_RQLITE_DEPLOYMENT_ID and an independent GOMIGRATE_RQLITE_RESTORE_GENERATION. Author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run lint, rqlite-target enroll, bootstrap, then up --sql. Default preserve disables automatic DROP; --rqlite-marked-ownership is an explicit runtime opt-in. After an uncertain write, inspect receipt --plan-id before retrying.\n", path, dir)
 					return

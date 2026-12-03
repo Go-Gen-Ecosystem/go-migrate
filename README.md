@@ -987,6 +987,31 @@ In a Go application using the CGO driver, import
 and pass it to `migrate.New(db, "sqlite3-cgo", opts...)`. A CGO build
 requires a C compiler. [Driver installation](https://github.com/mattn/go-sqlite3#installation)
 
+### Encrypted SQLite files with SQLCipher
+
+Use `--driver sqlcipher` with a local database file and supply its 256-bit
+raw key as 64 hex digits in `GOMIGRATE_SQLCIPHER_KEY`. The SQLCipher build
+uses the existing SQLite migration engine, file lock and target-bound plans.
+Offline lint needs neither the key nor a database connection.
+
+```sh
+gomigrate --driver sqlcipher --dsn /data/app.db up --sql
+gomigrate --driver sqlcipher --dsn /data/app.db up --expect-plan "$REVIEWED_PLAN_ID"
+```
+
+Build with `CGO_ENABLED=1` and `-tags libsqlite3,sqlite_omit_load_extension` against SQLCipher
+Community 4.12 or later in the 4.x series. The C toolchain must resolve
+the SQLite headers and the `-lsqlite3` link name to the SQLCipher SDK,
+and the runtime loader must resolve the same library. The adapter checks
+codec availability before opening the target and verifies encryption and
+schema readability on each physical connection. A stock SQLite build refuses
+the `sqlcipher` selector. [SQLCipher encryption status](https://www.zetetic.net/sqlcipher/sqlcipher-api/#cipher_status)
+
+Go applications can call `sqlcipher.Open(ctx, path, hexKey)` and pass the
+returned pool to `migrate.New(db, "sqlcipher", opts...)`. This opens an
+encrypted file or creates a new one. Converting an existing plaintext
+database and rotating its encryption key are separate operations.
+
 ## SQL Server
 
 Use `sqlserver` as the dialect or a `sqlserver://` URL in `GOMIGRATE_DSN`. A library

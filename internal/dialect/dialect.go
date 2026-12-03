@@ -131,7 +131,7 @@ func Lookup(name string) (*Dialect, error) {
 		return dialects[Postgres], nil
 	case "mysql", "mariadb":
 		return dialects[MySQL], nil
-	case "sqlite", "sqlite3", "sqlite3-cgo":
+	case "sqlite", "sqlite3", "sqlite3-cgo", "sqlcipher":
 		return dialects[SQLite], nil
 	case "sqlserver", "mssql":
 		return dialects[SQLServer], nil

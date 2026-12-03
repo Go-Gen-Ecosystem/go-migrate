@@ -47,26 +47,7 @@ func TestSQLite3CGOConformance(t *testing.T) {
 	tg.open = func(t *testing.T) *sql.DB {
 		return openSQLiteDriver(t, "sqlite3", filepath.Join(t.TempDir(), "native.db"))
 	}
-	tests := []struct {
-		name string
-		run  func(*testing.T, target)
-	}{
-		{"lifecycle", conformLifecycle},
-		{"transactional failure", func(t *testing.T, tg target) { conformFailure(t, tg, false) }},
-		{"nontransactional recovery", func(t *testing.T, tg target) { conformFailure(t, tg, true) }},
-		{"scoped repair", conformScopedRepair},
-		{"callback recovery", conformRunCallbackRecovery},
-		{"trigger SQL", conformSpecial},
-		{"concurrent runs", conformConcurrent},
-		{"read-only preview", conformReadOnly},
-		{"shipped examples", conformExamples},
-		{"one-connection pool", conformSingleConn},
-		{"baseline", conformBaselineOnMigrate},
-		{"history identity and rollbacks", conformIdentity},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) { tc.run(t, tg) })
-	}
+	conformSQLiteVariant(t, tg)
 }
 
 func TestSQLite3CGOCrossDriverApproval(t *testing.T) {

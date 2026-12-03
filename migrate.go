@@ -29,8 +29,10 @@ import (
 	"fmt"
 	"os/user"
 	"regexp"
+	"strings"
 
 	"github.com/go-gen-ecosystem/go-migrate/internal/dialect"
+	"github.com/go-gen-ecosystem/go-migrate/internal/sqlcipherpool"
 )
 
 // Migrator applies migrations to one database. Create it with New.
@@ -58,11 +60,15 @@ const (
 
 // New builds a Migrator for db. dialectName is "postgres", "mysql", "sqlite",
 // "sqlserver", "oracle", or "db2". Common driver aliases are accepted.
+// The "sqlcipher" selector requires a pool opened with sqlcipher.Open.
 // The migration source is loaded and validated immediately, so malformed
 // files and duplicate versions fail here rather than mid-run.
 func New(db *sql.DB, dialectName string, opts ...Option) (*Migrator, error) {
 	if db == nil {
 		return nil, errors.New("migrate: nil *sql.DB")
+	}
+	if strings.EqualFold(strings.TrimSpace(dialectName), "sqlcipher") && !sqlcipherpool.Is(db) {
+		return nil, fmt.Errorf("migrate: sqlcipher requires a verified pool from sqlcipher.Open: %w", ErrInvalidArgument)
 	}
 	return build(db, dialectName, opts)
 }

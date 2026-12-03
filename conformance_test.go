@@ -45,6 +45,31 @@ type target struct {
 	specialCheck string
 }
 
+// conformSQLiteVariant runs the same migration contract for each native SQLite driver.
+func conformSQLiteVariant(t *testing.T, tg target) {
+	t.Helper()
+	tests := []struct {
+		name string
+		run  func(*testing.T, target)
+	}{
+		{"lifecycle", conformLifecycle},
+		{"transactional failure", func(t *testing.T, tg target) { conformFailure(t, tg, false) }},
+		{"nontransactional recovery", func(t *testing.T, tg target) { conformFailure(t, tg, true) }},
+		{"scoped repair", conformScopedRepair},
+		{"callback recovery", conformRunCallbackRecovery},
+		{"trigger SQL", conformSpecial},
+		{"concurrent runs", conformConcurrent},
+		{"read-only preview", conformReadOnly},
+		{"shipped examples", conformExamples},
+		{"one-connection pool", conformSingleConn},
+		{"baseline", conformBaselineOnMigrate},
+		{"history identity and rollbacks", conformIdentity},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t, tg) })
+	}
+}
+
 func randName(prefix string) string {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)

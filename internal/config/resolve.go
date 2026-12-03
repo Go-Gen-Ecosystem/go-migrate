@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+
+	"github.com/go-gen-ecosystem/go-migrate/sqlcipher"
 )
 
 type lookupEnv = func(string) (string, bool)
@@ -85,8 +87,11 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		inferred := inferDriver(dsn.raw)
 		// Both ClickHouse profiles use the same URI scheme. A URI alone
 		// cannot switch a Cloud catalog to the self-managed execution path.
-		if inferred == ClickHouseDriver || inferred == "postgres" {
+		if inferred == ClickHouseDriver || inferred == "postgres" || inferred == "sqlite" {
 			profile, _ := driver.expand(lookup)
+			if inferred == "sqlite" && strings.EqualFold(strings.TrimSpace(profile), SQLCipherDriver) {
+				inferred = SQLCipherDriver
+			}
 			if inferred == ClickHouseDriver && strings.EqualFold(profile, ClickHouseCloudDriver) {
 				inferred = ClickHouseCloudDriver
 			}
@@ -97,7 +102,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
-	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver, CrateDBDriver, RQLiteDriver} {
+	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver, CrateDBDriver, RQLiteDriver, SQLCipherDriver} {
 		if strings.EqualFold(strings.TrimSpace(name), native) {
 			name = native
 			break
@@ -151,6 +156,24 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	}
 	if db.Driver == "" {
 		db.Driver = inferDriver(db.DSN)
+	}
+	if sqlcipherSelected(*db) {
+		if o.Cluster != "" {
+			return sqlcipher.ErrInvalidConfig
+		}
+		if db.DSN == "" {
+			if err := expandString(&db.Name, "", lookup); err != nil {
+				return err
+			}
+		}
+		path, err := sqlcipherPath(*db)
+		if err != nil {
+			return err
+		}
+		key, _ := lookup(EnvSQLCipherKey)
+		db.sqlcipherKey = func() string { return key }
+		db.Driver, db.DSN, db.Name = SQLCipherDriver, path, ""
+		return nil
 	}
 	// A native URI selects a specific execution contract. Reject conflicting
 	// explicit drivers before opening the migration directory or a connection.
