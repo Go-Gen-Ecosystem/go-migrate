@@ -215,55 +215,8 @@ func (a *applier) dirtyProtocol(ctx context.Context, u *unit, dir Direction, st 
 	return nil
 }
 
-// dirtyTransition keeps NoTx history writes out of any unfinished user transaction.
 func (a *applier) dirtyTransition(ctx context.Context, change transition, u *unit, st step) error {
-	switch a.d.Name() {
-	case dialect.Postgres:
-		if err := requirePostgresAutocommit(ctx, a.conn); err != nil {
-			return err
-		}
-		return change(a, ctx, a.conn, u, st)
-	case dialect.SQLite:
-		// The history transaction also fences SQLite's lease before writing.
-	default:
-		return change(a, ctx, a.conn, u, st)
-	}
-	return a.fencedHistoryTransaction(ctx, func(tx *sql.Tx) error { return change(a, ctx, tx, u, st) })
-}
-
-func (a *applier) fencedHistoryTransaction(ctx context.Context, change func(*sql.Tx) error) error {
-	tx, err := a.conn.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin fenced history transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := a.lock.Fence(ctx, tx); err != nil {
-		return err
-	}
-	if err := change(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// requirePostgresAutocommit sets a transaction-local value distinct from
-// the current setting. Only an open transaction retains it across two separate
-// statements; an aborted transaction rejects the probe altogether.
-func requirePostgresAutocommit(ctx context.Context, conn *sql.Conn) error {
-	const setting = "gomigrate.internal_transaction_probe"
-	var sentinel string
-	if err := conn.QueryRowContext(ctx, `SELECT pg_catalog.set_config($1,
-		CASE pg_catalog.current_setting($1, true) WHEN '0' THEN '1' ELSE '0' END, true)`, setting).Scan(&sentinel); err != nil {
-		return fmt.Errorf("check PostgreSQL autocommit: %w", err)
-	}
-	var open bool
-	if err := conn.QueryRowContext(ctx, "SELECT pg_catalog.current_setting($1, true) IS NOT DISTINCT FROM $2", setting, sentinel).Scan(&open); err != nil {
-		return fmt.Errorf("check PostgreSQL autocommit: %w", err)
-	}
-	if open {
-		return errors.New("PostgreSQL session is inside a transaction")
-	}
-	return nil
+	return a.durableHistoryChange(ctx, func(q history.Querier) error { return change(a, ctx, q, u, st) })
 }
 
 // markRan records u as applied without executing it (precondition
