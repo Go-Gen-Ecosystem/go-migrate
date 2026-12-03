@@ -1179,6 +1179,13 @@ these operator methods. Restrict direct access to the rqlite HTTP API to trusted
 identities. Its SQL execute permission applies to the whole database.
 [rqlite permissions](https://rqlite.io/docs/guides/security/)
 
+Draining writes establishes when the restore can start. The backup determines
+which committed changes survive it. A migration acknowledged after the backup
+can disappear together with its receipt when that backup is restored. Reconcile
+against the restored schema and history before approving a new plan. During
+the interval before rotation, a plan created against that backup can still
+match exactly. Keep migration ingress closed until the new binding is verified.
+
 Bindings include the configured endpoint. Rebinding a copied coordinator at
 a different endpoint is refused.
 

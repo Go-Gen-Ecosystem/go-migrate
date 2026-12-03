@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -203,14 +204,13 @@ func newExclusiveRqliteFixture(t *testing.T) *exclusiveRqliteFixture {
 	if err != nil || os.Getenv("GOMIGRATE_TEST_RQLITE_DISPOSABLE") != "1" || u.Scheme != "http" || u.User != nil || u.Port() == "" || !net.ParseIP(u.Hostname()).IsLoopback() || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		t.Fatal("native restore requires explicit disposable numeric-loopback HTTP endpoint")
 	}
-	dedicated := false
-	for _, arg := range os.Args[1:] {
-		if (t.Name() == "TestRunnerNativeRestoreApproval" || t.Name() == "TestTargetNativeRestoreGeneration" || t.Name() == "TestCLINativeRestoreApproval") && arg == "-test.run=^"+t.Name()+"$" {
-			dedicated = true
-		}
-	}
-	if !dedicated {
+	if !slices.Contains(os.Args[1:], "-test.run=^"+t.Name()+"$") {
 		t.Fatal("whole-node restore requires its exact anchored test selection and no concurrent fixture users")
+	}
+	switch t.Name() {
+	case "TestRunnerNativeRestoreApproval", "TestTargetNativeRestoreGeneration", "TestCLINativeRestoreApproval", "TestNativeRestoreWriteWindow":
+	default:
+		t.Fatal("whole-node restore requires a dedicated native restore test")
 	}
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
