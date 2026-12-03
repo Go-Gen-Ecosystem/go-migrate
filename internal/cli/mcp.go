@@ -47,6 +47,7 @@ CockroachDB uses manually authored paired .up.sql/.down.sql table files and adva
 YugabyteDB uses manually authored paired YSQL table files and executes one nontransactional statement per approved plan. Lint is structural only. Bootstrap and token-bound claim inspection and resume are operator-only; an uncertain statement is never replayed automatically.
 Spanner executes one reviewed GoogleSQL table statement. The operator startup --preserve-ddl selects CREATE policy; agents cannot change ownership mode. Preserved installations never automatically roll back. Bootstrap and claim recovery remain operator-only CLI operations.
 Firebird executes one reviewed paired table statement atomically; broad offline SQL lint remains available. Author native pairs manually. Operators can inspect commit receipts with the CLI receipt command.
+QL executes one reviewed native table change atomically with a creation-specific ownership index and journal receipt. Author local paired QL files manually and use lint. Only operator bootstrap may create the database; planning requires an existing file. Copied private metadata or replacing/restoring the file are outside the ownership guarantee. Bootstrap and receipt inspection remain operator-only CLI actions; a lost acknowledgment is never automatically retried.
 Only the operator can bootstrap native control state or inspect, resume or cancel claims through the CLI; no agent tool does so.
 Only the operator who starts
 the server can grant one apply or rollback attempt for that ID. The client acknowledges

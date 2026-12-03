@@ -91,7 +91,7 @@ func (p *printer) planData(data planJSON, dialectName string) {
 				note = "\t(conditional: preconditions decide at run time)"
 			}
 			p.printf("  %s\t%s%s\n", mj.label(), mj.Source, note)
-			if data.Target != nil && mj.AutomaticRollback != nil {
+			if (data.Target != nil || dialectName == config.QLDriver) && mj.AutomaticRollback != nil {
 				p.printf("    Automatic rollback eligible: %t (physical guards still apply)\n", *mj.AutomaticRollback)
 			}
 			for _, stmt := range mj.Statements {

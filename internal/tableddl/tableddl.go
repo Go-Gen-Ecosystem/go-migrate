@@ -30,7 +30,12 @@ type Profile struct {
 	Fold                                  func(string) string
 	Identifier, Protected, Reserved, Type func(string) bool
 	NestedComments                        bool
-	MaxBytes                              int
+	// SlashLineComments admits QL's additional // line comment syntax.
+	SlashLineComments bool
+	// ImplicitRowID selects tables whose engine supplies the record key.
+	// Their declarations must omit an explicit PRIMARY KEY.
+	ImplicitRowID bool
+	MaxBytes      int
 	// FoldQuotedIdentifiers applies Fold to double-quoted names as well as
 	// unquoted names. SQLite opts in because quoting does not change its
 	// identifier case comparison; the default preserves quoted names exactly.
@@ -100,7 +105,7 @@ func (p *parser[C]) advance() {
 	for !p.bad {
 		p.remaining = strings.TrimLeft(p.remaining, " \t\r\n\f\v")
 		switch {
-		case strings.HasPrefix(p.remaining, "--"):
+		case strings.HasPrefix(p.remaining, "--") || p.profile.SlashLineComments && strings.HasPrefix(p.remaining, "//"):
 			end := strings.IndexAny(p.remaining, "\r\n")
 			if end < 0 {
 				end = len(p.remaining)
@@ -245,10 +250,10 @@ func (s Definition[C]) Valid(profile Profile) bool {
 	if !s.Create {
 		return len(s.Columns) == 0 && s.PrimaryKey == ""
 	}
-	if len(s.Columns) == 0 || len(s.Columns) > MaxColumns || s.PrimaryKey == "" {
+	if len(s.Columns) == 0 || len(s.Columns) > MaxColumns || (s.PrimaryKey == "") != profile.ImplicitRowID {
 		return false
 	}
-	primary := false
+	primary := profile.ImplicitRowID
 	seen := make(map[string]bool, len(s.Columns))
 	for _, raw := range s.Columns {
 		column := Column(raw)
@@ -281,7 +286,15 @@ func (s Definition[C]) RenderWithTypes(prefix string, renderType func(string) st
 // RenderWithConstraint gives the primary key an explicit constraint name.
 // An empty name leaves naming to the database.
 func (s Definition[C]) RenderWithConstraint(prefix string, renderType func(string) string, primaryConstraint string) string {
-	name := prefix + `"` + s.Table + `"`
+	return s.render(prefix, renderType, primaryConstraint, `"`)
+}
+
+// RenderUnquoted emits a validated definition for dialects that use bare
+// identifiers. Its caller must admit only identifiers safe in that dialect.
+func (s Definition[C]) RenderUnquoted() string { return s.render("", nil, "", "") }
+
+func (s Definition[C]) render(prefix string, renderType func(string) string, primaryConstraint, quote string) string {
+	name := prefix + quote + s.Table + quote
 	if !s.Create {
 		return "DROP TABLE " + name
 	}
@@ -294,9 +307,10 @@ func (s Definition[C]) RenderWithConstraint(prefix string, renderType func(strin
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteByte('"')
+		b.WriteString(quote)
 		b.WriteString(column.Name)
-		b.WriteString(`" `)
+		b.WriteString(quote)
+		b.WriteByte(' ')
 		if renderType == nil {
 			b.WriteString(column.Type)
 		} else {
@@ -306,14 +320,20 @@ func (s Definition[C]) RenderWithConstraint(prefix string, renderType func(strin
 			b.WriteString(" NOT NULL")
 		}
 	}
+	if s.PrimaryKey == "" {
+		b.WriteByte(')')
+		return b.String()
+	}
 	b.WriteString(", ")
 	if primaryConstraint != "" {
 		b.WriteString(`CONSTRAINT "`)
 		b.WriteString(strings.ReplaceAll(primaryConstraint, `"`, `""`))
 		b.WriteString(`" `)
 	}
-	b.WriteString(`PRIMARY KEY ("`)
+	b.WriteString("PRIMARY KEY (")
+	b.WriteString(quote)
 	b.WriteString(s.PrimaryKey)
-	b.WriteString(`"))`)
+	b.WriteString(quote)
+	b.WriteString("))")
 	return b.String()
 }

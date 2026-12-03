@@ -127,7 +127,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlcipher (CGO + SQLCipher library build; operator GOMIGRATE_SQLCIPHER_KEY) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | yugabytedb | cratedb | rqlite | redshift (offline lint) | firebird | spanner")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlcipher (CGO + SQLCipher library build; operator GOMIGRATE_SQLCIPHER_KEY) | ql (native QL file format 1 only) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | yugabytedb | cratedb | rqlite | redshift (offline lint) | firebird | spanner")
 	pf.BoolVar(&g.preserveDDL, "preserve-ddl", false, "Spanner CREATE only: preserve original DDL without ownership marker; that installation can never automatically roll back")
 	pf.BoolVar(&g.rqliteMarkedOwnership, "rqlite-marked-ownership", false, "rqlite only: opt into marked CREATE and guarded automatic DROP; default preserves authored tables; MCP clients cannot change this startup policy")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
@@ -206,8 +206,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 			return nil, err
 		}
 	}
-	if operation == "receipt" && !isFirebird(cfg.Database.Driver) && !strings.EqualFold(cfg.Database.Driver, config.RQLiteDriver) {
-		return nil, fmt.Errorf("receipt requires the native Firebird or rqlite driver: %w", migrate.ErrInvalidArgument)
+	if operation == "receipt" && !isFirebird(cfg.Database.Driver) && !strings.EqualFold(cfg.Database.Driver, config.RQLiteDriver) && !strings.EqualFold(cfg.Database.Driver, config.QLDriver) {
+		return nil, fmt.Errorf("receipt requires the native Firebird, rqlite or QL driver: %w", migrate.ErrInvalidArgument)
 	}
 	switch strings.ToLower(cfg.Database.Driver) {
 	case config.MongoDBDriver:
@@ -228,6 +228,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return g.openCrateDB(ctx, cfg, operation)
 	case config.RQLiteDriver:
 		return g.openRQLite(ctx, cfg, operation)
+	case config.QLDriver:
+		return g.openQL(ctx, cfg, operation)
 	case config.FirebirdDriver:
 		return g.openFirebird(ctx, cfg, operation)
 	case config.SpannerDriver:

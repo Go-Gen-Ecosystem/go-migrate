@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table migrations on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5, YugabyteDB YSQL, single-node CrateDB and rqlite through the CLI, Go API and MCP.
+The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table migrations on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5, YugabyteDB YSQL, single-node CrateDB, rqlite and local QL files through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -1124,6 +1124,54 @@ such as `@`. See [the Db2 example](examples/db2).
 | warning | `index-not-concurrent`, `column-type-change`, `foreign-key-not-valid`, `check-not-valid`, `set-not-null`, `rename`, `drop-table`, `drop-schema`, `drop-column`, `truncate`, `unbounded-write`, `full-table-rewrite` |
 | info | `missing-lock-timeout`, `irreversible` |
 
+### QL file databases
+
+Select `--driver ql` and pass a local **QL format 1** filename to `--dsn`.
+Bootstrap creates a format 1 database. The adapter rejects format 2 before
+opening its WAL. With QL v1.8.0 and modernc.org/file v1.1.4, killing the writer
+after staging DDL and its receipt but before commit left a format 2 WAL that
+the native engine could not reopen.
+Each version has one `<version>_<description>.up.sql` that creates a table.
+An optional matching `.down.sql` drops that exact table. Names are
+case-sensitive. Use unquoted ASCII identifiers, QL scalar types, and optional
+`NOT NULL` constraints. QL supplies the record ID.
+
+```sql
+-- 1_events.up.sql
+CREATE TABLE Events (UserID int64 NOT NULL, Message string);
+```
+
+```sql
+-- 1_events.down.sql
+DROP TABLE Events;
+```
+
+```sh
+gomigrate --driver ql --dsn ./app.ql bootstrap
+gomigrate --driver ql --dsn ./app.ql --dir migrations up --sql
+gomigrate --driver ql --dsn ./app.ql --dir migrations up --expect-plan "$REVIEWED_PLAN_ID"
+gomigrate --driver ql --dsn ./app.ql receipt --plan-id "$REVIEWED_PLAN_ID"
+```
+
+Review one version per execution. The table change, ownership index and history
+receipt commit together. To recover after an interrupted command, open the same
+file, look up its plan ID with `receipt`, and generate a fresh plan. Down checks
+the ownership index and table definition before dropping the table. This detects
+a same-name replacement whose creator did not reproduce the ownership index.
+Restrict direct access to the database and its journal to trusted writers.
+Restoring an earlier copy at the same path can also restore previously approved
+journal state. Discard outstanding approvals when restoring a backup.
+
+In Go, parse the catalog with `ql.ParseCatalog(fsys)`. Use
+`ql.Open(ctx, filename, catalog)` to allow creation or `ql.OpenExisting`
+to require an existing database. Close independent application handles before
+opening migration runners. Multiple runners in one process share a native
+handle. Another process can open the file after the last runner closes it.
+Use the same canonical filename for every native QL client. The engine owns
+the file lock and its write-ahead log.
+Keep both on a local filesystem that supports the engine's locking and sync
+semantics. [QL package and file formats](https://pkg.go.dev/modernc.org/ql@v1.8.0)
+
 ### CrateDB table catalogs
 
 Run `gomigrate --driver cratedb --dir migrations lint` to validate local
@@ -1471,7 +1519,7 @@ Additional rules:
 |---|---|
 | `init` | write a config and `migrations/` |
 | `create NAME [--seq] [--pair]` | create a migration |
-| `receipt --plan-id ID` | look up a committed Firebird or rqlite operation |
+| `receipt --plan-id ID` | look up a committed Firebird, rqlite or QL operation |
 | `lint [--fail-on LEVEL]` | static risk analysis |
 | `up [--to V] [--dry-run \| --sql] [--expect-plan ID]` | apply pending migrations |
 | `down [--steps N \| --to V \| --to-tag T \| --all] [--dry-run \| --sql] [--expect-plan ID]` | roll back |

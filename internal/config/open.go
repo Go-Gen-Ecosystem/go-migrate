@@ -153,6 +153,9 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if qlSelected(db) {
+		return "", "", ErrQLConfig
+	}
 	if sqlcipherSelected(db) {
 		path, err := sqlcipherPath(db)
 		if err != nil {
@@ -245,6 +248,8 @@ func inferDriver(dsn string) string {
 		}
 	}
 	switch {
+	case strings.HasPrefix(lower, "ql:"), strings.HasPrefix(lower, "ql2:"), strings.HasPrefix(lower, "ql-mem:"):
+		return QLDriver
 	case strings.HasPrefix(lower, "sqlcipher:"):
 		return SQLCipherDriver
 	case strings.HasPrefix(lower, "spanner://"):

@@ -23,7 +23,7 @@ var operatorPlanID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 func newReceiptCmd(g *globals) *cobra.Command {
 	var planID string
 	cmd := &cobra.Command{
-		Use: "receipt --plan-id ID", Short: "Inspect a native Firebird or rqlite receipt; absence is inconclusive",
+		Use: "receipt --plan-id ID", Short: "Inspect a native Firebird, rqlite or QL receipt; absence is inconclusive",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !operatorPlanID.MatchString(planID) {

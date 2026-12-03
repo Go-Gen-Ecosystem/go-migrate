@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-gen-ecosystem/go-migrate/internal/localdbpath"
 	"github.com/go-gen-ecosystem/go-migrate/internal/sqlcipherpool"
 )
 
@@ -77,7 +78,7 @@ func Open(ctx context.Context, path, hexKey string) (*sql.DB, error) {
 func IsPool(db *sql.DB) bool { return sqlcipherpool.Is(db) }
 
 func configuration(path, hexKey string) (string, string, error) {
-	filename, ok := sqlcipherpool.LocalPath(path)
+	filename, ok := localdbpath.Resolve(path)
 	if !ok || len(hexKey) != 64 {
 		return "", "", ErrInvalidConfig
 	}

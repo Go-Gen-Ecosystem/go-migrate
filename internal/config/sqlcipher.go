@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/go-gen-ecosystem/go-migrate/internal/dialect"
-	"github.com/go-gen-ecosystem/go-migrate/internal/sqlcipherpool"
+	"github.com/go-gen-ecosystem/go-migrate/internal/localdbpath"
 	"github.com/go-gen-ecosystem/go-migrate/sqlcipher"
 )
 
@@ -63,7 +63,7 @@ func sqlcipherPath(db Database) (string, error) {
 			return "", sqlcipher.ErrInvalidConfig
 		}
 	}
-	canonical, ok := sqlcipherpool.LocalPath(path)
+	canonical, ok := localdbpath.Resolve(path)
 	if !ok {
 		return "", sqlcipher.ErrInvalidConfig
 	}

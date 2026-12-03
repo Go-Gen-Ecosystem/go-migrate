@@ -62,7 +62,7 @@ func databaseSettings(db Database, o Overrides, explicit bool, lookup lookupEnv)
 // nativeFixedTableCatalog identifies profiles whose fixed-table catalogs retain
 // unsupported execution selectors for validation and use native URI fields.
 func nativeFixedTableCatalog(driver string) bool {
-	return strings.EqualFold(driver, RQLiteDriver) || strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || pgWireProfile(driver) != nil || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
+	return strings.EqualFold(driver, QLDriver) || strings.EqualFold(driver, RQLiteDriver) || strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || pgWireProfile(driver) != nil || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
 }
 
 func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use) error {
@@ -85,12 +85,15 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if dsn.source > driver.source {
 		// A higher-priority DSN is literal (an environment variable or flag).
 		inferred := inferDriver(dsn.raw)
-		// Both ClickHouse profiles use the same URI scheme. A URI alone
-		// cannot switch a Cloud catalog to the self-managed execution path.
+		// A shared URI scheme retains the selected native profile. A filename
+		// override likewise retains an explicit embedded file driver.
 		if inferred == ClickHouseDriver || inferred == "postgres" || inferred == "sqlite" {
 			profile, _ := driver.expand(lookup)
-			if inferred == "sqlite" && strings.EqualFold(strings.TrimSpace(profile), SQLCipherDriver) {
-				inferred = SQLCipherDriver
+			if inferred == "sqlite" {
+				switch fileDriver := strings.ToLower(strings.TrimSpace(profile)); fileDriver {
+				case SQLCipherDriver, QLDriver:
+					inferred = fileDriver
+				}
 			}
 			if inferred == ClickHouseDriver && strings.EqualFold(profile, ClickHouseCloudDriver) {
 				inferred = ClickHouseCloudDriver
@@ -102,7 +105,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
-	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver, CrateDBDriver, RQLiteDriver, SQLCipherDriver} {
+	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver, CrateDBDriver, RQLiteDriver, SQLCipherDriver, QLDriver} {
 		if strings.EqualFold(strings.TrimSpace(name), native) {
 			name = native
 			break
@@ -156,6 +159,22 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	}
 	if db.Driver == "" {
 		db.Driver = inferDriver(db.DSN)
+	}
+	if qlSelected(*db) {
+		if o.Cluster != "" {
+			return ErrQLConfig
+		}
+		if db.DSN == "" {
+			if err := expandString(&db.Name, "", lookup); err != nil {
+				return err
+			}
+		}
+		path, err := QLFilename(*db)
+		if err != nil {
+			return err
+		}
+		db.Driver, db.DSN, db.Name = QLDriver, path, ""
+		return nil
 	}
 	if sqlcipherSelected(*db) {
 		if o.Cluster != "" {

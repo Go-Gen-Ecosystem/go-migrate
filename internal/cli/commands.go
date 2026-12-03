@@ -64,6 +64,12 @@ func newInitCmd(g *globals) *cobra.Command {
 			// Quote values so a DSN containing ':', '#' or '*' stays one YAML scalar.
 			body := fmt.Sprintf(config.Template, strconv.Quote(driver), strconv.Quote(dsn), strconv.Quote(dir))
 			switch {
+			case strings.EqualFold(driver, config.QLDriver):
+				filename, err := config.QLFilename(config.Database{Driver: config.QLDriver, DSN: dsn})
+				if err != nil {
+					return err
+				}
+				body = fmt.Sprintf("database:\n  driver: ql\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(filename), strconv.Quote(dir))
 			case strings.EqualFold(driver, config.SQLCipherDriver):
 				_, path, err := config.Resolve(config.Database{Driver: config.SQLCipherDriver, DSN: dsn})
 				if err != nil {
@@ -115,6 +121,10 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			p := newPrinter(cmd, g)
 			p.emit(map[string]string{"config": path, "dir": dir}, func() {
+				if strings.EqualFold(driver, config.QLDriver) {
+					p.printf("Created %s and %s/\nNext: use QL file format 1 only; author version_description.up.sql with one native QL CREATE TABLE and optional matching .down.sql DROP TABLE, then run lint. Explicit bootstrap creates the local database and journal; previews never create a missing database. Review up --sql, including its creation-specific ownership index, then execute with --expect-plan. Copied private metadata or file replacement/restoration are outside the ownership guarantee. Inspect receipt --plan-id after an uncertain commit.\n", path, dir)
+					return
+				}
 				if strings.EqualFold(driver, config.SQLCipherDriver) {
 					p.printf("Created %s and %s/\nNext: use a CGO binary built with -tags libsqlite3,sqlite_omit_load_extension and linked to SQLCipher; supply GOMIGRATE_SQLCIPHER_KEY through the operator environment. The ordinary binary does not fall back to plaintext SQLite. Author SQL migrations, run lint without a key, then review up --sql and execute with --expect-plan.\n", path, dir)
 					return

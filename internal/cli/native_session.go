@@ -77,6 +77,7 @@ var nativeProfiles = map[string]nativeProfile{
 	config.CrateDBDriver:     {name: "CrateDB", sqlPreview: true, previewLanguage: "SQL"},
 	config.RQLiteDriver:      {name: "rqlite", sqlPreview: true, previewLanguage: "SQLite SQL"},
 	config.FirebirdDriver:    {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
+	config.QLDriver:          {name: "QL", sqlPreview: true, previewLanguage: "table SQL"},
 }
 
 func nativeProfileFor(driver string) (nativeProfile, bool) {
@@ -85,7 +86,7 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
-	if strings.EqualFold(driver, config.CrateDBDriver) || strings.EqualFold(driver, config.RQLiteDriver) {
+	if strings.EqualFold(driver, config.CrateDBDriver) || strings.EqualFold(driver, config.RQLiteDriver) || strings.EqualFold(driver, config.QLDriver) {
 		return fmt.Errorf("author a version_description.up.sql CREATE TABLE and optional matching .down.sql DROP TABLE, then run lint --driver %s: %w", strings.ToLower(driver), migrate.ErrInvalidArgument)
 	}
 	if isYugabyteDB(driver) {

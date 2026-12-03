@@ -17,6 +17,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
+	"github.com/go-gen-ecosystem/go-migrate/ql"
 	"github.com/go-gen-ecosystem/go-migrate/scylladb"
 	"github.com/go-gen-ecosystem/go-migrate/spanner"
 	"github.com/go-gen-ecosystem/go-migrate/sqlcipher"
@@ -74,6 +75,9 @@ var cliCodes = []struct {
 	{config.ErrFirebirdConfig, "invalid_argument"},
 	{config.ErrSpannerConfig, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
+	{config.ErrQLConfig, "invalid_argument"},
+	{ql.ErrUnsupportedFormat, "ql_unsupported_format"},
+	{ql.ErrConfig, "invalid_argument"},
 	{sqlcipher.ErrInvalidConfig, "invalid_argument"},
 	{sqlcipher.ErrUnsupported, "sqlcipher_unsupported"},
 	{sqlcipher.ErrKeyDenied, "sqlcipher_key_denied"},
@@ -128,6 +132,9 @@ func errorCodes(err error) []string {
 		{spanner.ErrTableEvidence, "spanner_schema_unverified"},
 		{spanner.ErrOperationUnverified, "spanner_operation_unverified"},
 		{spanner.ErrBackend, "spanner_service_unavailable"},
+		{ql.ErrControlState, "ql_control_state"},
+		{ql.ErrEvidence, "ql_schema_unverified"},
+		{ql.ErrDatabase, "ql_database_unavailable"},
 	} {
 		if errors.Is(err, cause.err) {
 			if len(base) == 1 && base[0] == "error" {

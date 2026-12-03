@@ -16,6 +16,7 @@ import (
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/cratedb"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/ql"
 	"github.com/go-gen-ecosystem/go-migrate/rqlite"
 )
 
@@ -56,6 +57,7 @@ func pairedTableLint[T any](name string, parse func(fs.FS) (*T, error)) nativeLi
 var nativeLintProfiles = map[string]nativeLintProfile{
 	config.CrateDBDriver: pairedTableLint("CrateDB", cratedb.ParseCatalog),
 	config.RQLiteDriver:  pairedTableLint("rqlite", rqlite.ParseCatalog),
+	config.QLDriver:      pairedTableLint("QL", ql.ParseCatalog),
 	config.SpannerDriver: {validate: (*globals).validateSpannerCatalog, message: "Spanner GoogleSQL table catalog is valid (offline structural validation only)."},
 	config.MongoDBDriver: {validate: func(g *globals, ctx context.Context, cfg config.Config) error {
 		_, err := g.mongoCatalog(ctx, cfg.Migrations)

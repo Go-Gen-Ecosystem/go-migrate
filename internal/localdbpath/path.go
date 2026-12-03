@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-package sqlcipherpool
+// Package localdbpath validates local disk filenames for embedded databases.
+package localdbpath
 
 import (
 	"path/filepath"
 	"strings"
 )
 
-// LocalPath resolves a disk filename for the keyed connector. A URI must have
+// Resolve resolves a disk filename for an embedded database. A URI must have
 // been decoded by the caller. No filesystem object is opened or created.
-func LocalPath(path string) (string, bool) {
+func Resolve(path string) (string, bool) {
 	if path == "" || strings.TrimSpace(path) != path || strings.ContainsAny(path, "?#\x00") {
 		return "", false
 	}
