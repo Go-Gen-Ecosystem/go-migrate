@@ -1005,6 +1005,14 @@ startup, for example `gomigrate mcp --approve-apply "$REVIEWED_UP_PLAN_ID"`.
 Operators can run `inspect-claim`, then `resume --token TOKEN` or
 `cancel-claim --token TOKEN` as permitted by the evidence.
 
+## PostgreSQL driver compatibility
+
+The CLI uses pgx v5. A Go application that already opens a `*sql.DB` with
+`github.com/jackc/pgx/v4/stdlib.OpenDB` can pass that pool to
+`migrate.New(db, "postgres", opts...)`. Apply, status and rollback were exercised
+with pgx v4.18.3 on PostgreSQL 17. The failover suite uses v5. The upstream
+maintainer ended v4 support on 1 July 2025. [pgx v4 support](https://github.com/jackc/pgx/tree/v4)
+
 ## SQLite driver selection
 
 `sqlite` and its `sqlite3` alias use the pure-Go driver in the CLI. A build
@@ -1120,6 +1128,11 @@ Wrap Db2 SQL PL routines or compound statements in `StatementBegin` and
 such as `@`. See [the Db2 example](examples/db2).
 
 ## Safety model
+
+The CLI and MCP server accept database migrations. A general-purpose shell
+executor is outside this contract. A child process can change an external
+system before the runner records completion. Retrying that command requires
+an application-specific way to discover which effects already occurred.
 
 - **Locking:** a cross-process lock scoped to the configured migration history.
   - PostgreSQL and MySQL: `pg_advisory_lock` / `GET_LOCK`, which the server releases if the process dies.
