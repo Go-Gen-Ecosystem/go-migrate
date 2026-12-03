@@ -152,19 +152,15 @@ func (l *loader) checkTxControl(name string, stmts [2][]string) error {
 
 // dbmsMatches reports whether a DBMS directive (if any) includes this dialect.
 func (l *loader) dbmsMatches(dbms []string) (bool, error) {
-	if len(dbms) == 0 {
-		return true, nil
-	}
+	match := len(dbms) == 0
 	for _, n := range dbms {
 		d, err := dialect.LookupCatalog(n)
 		if err != nil {
 			return false, fmt.Errorf("DBMS directive: %w", err)
 		}
-		if d.Name() == l.d.Name() {
-			return true, nil
-		}
+		match = match || d.Name() == l.d.Name()
 	}
-	return false, nil
+	return match, nil
 }
 
 // checkLintIgnore rejects unknown rule IDs, so a typo never silently

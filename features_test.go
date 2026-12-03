@@ -64,6 +64,21 @@ func TestTargeting(t *testing.T) {
 	}
 }
 
+func TestDBMSValidatesEveryDialect(t *testing.T) {
+	db := openDB(t)
+	for _, list := range []string{"sqlite,typo", "typo,sqlite", "postgres,sqlite,typo"} {
+		t.Run(list, func(t *testing.T) {
+			src := WithFS(files("1_probe.sql", "-- +migrate DBMS "+list+"\nSELECT 1;"))
+			if _, err := New(db, "sqlite", src); !errors.Is(err, ErrUnsupportedDialect) {
+				t.Fatalf("New = %v, want unsupported dialect", err)
+			}
+			if _, err := Lint("sqlite", src); !errors.Is(err, ErrUnsupportedDialect) {
+				t.Fatalf("Lint = %v, want unsupported dialect", err)
+			}
+		})
+	}
+}
+
 func TestRunAlways(t *testing.T) {
 	ctx := context.Background()
 	db := openDB(t)
