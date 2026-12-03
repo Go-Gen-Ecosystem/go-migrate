@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package rqlite compiles a conservative SQLite main-database table catalog
-// and inspects schema metadata through strong HTTP queries. Its operator-managed
-// target bindings record external restore generations; they do not certify
-// physical cluster identity or execute application migrations.
+// Package rqlite compiles a restricted SQLite table catalog and runs one
+// reviewed migration per rqlite transaction. Approvals bind the statement to
+// the enrolled endpoint, operator-supplied restore generation and journal head.
 package rqlite
 
 import (

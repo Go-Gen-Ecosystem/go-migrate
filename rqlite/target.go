@@ -42,9 +42,11 @@ type Binding struct {
 
 const bindingSchemaSQL = `CREATE TABLE "gomigrate_target" ("singleton" INTEGER NOT NULL PRIMARY KEY CHECK ("singleton" = 1), "deployment_id" TEXT NOT NULL, "restore_generation" TEXT NOT NULL, "instance" TEXT NOT NULL, "endpoint" TEXT NOT NULL, "revision" INTEGER NOT NULL CHECK ("revision" >= 1), "previous_generation" TEXT NOT NULL, "previous_revision" INTEGER NOT NULL CHECK ("previous_revision" >= 0))`
 
+var bindingSchemaV2SQL = strings.TrimSuffix(bindingSchemaSQL, ")") + `, "journal_epoch" TEXT NOT NULL DEFAULT '', "journal_revision" INTEGER NOT NULL DEFAULT 0, "journal_head" TEXT NOT NULL DEFAULT '')`
+
 const unclaimedObjects = `SELECT name FROM main.sqlite_schema WHERE lower(substr(name, 1, 10)) = 'gomigrate_' OR lower(substr(tbl_name, 1, 10)) = 'gomigrate_'`
 
-const bindingSchemaPredicate = `(SELECT count(*) FROM main.sqlite_schema WHERE name = 'gomigrate_target' COLLATE NOCASE OR tbl_name = 'gomigrate_target' COLLATE NOCASE) = 1 AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = 'gomigrate_target' AND tbl_name = 'gomigrate_target' AND type = 'table' AND sql = ?)`
+const bindingSchemaPredicate = `(SELECT count(*) FROM main.sqlite_schema WHERE name = 'gomigrate_target' COLLATE NOCASE OR tbl_name = 'gomigrate_target' COLLATE NOCASE) = 1 AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = 'gomigrate_target' AND tbl_name = 'gomigrate_target' AND type = 'table' AND sql IN (?, ?))`
 
 // The built-in integer-overflow error is a read-only assertion: a suspicious
 // coordinator trigger cannot run before schema validation. rqlite's transaction
@@ -149,7 +151,7 @@ func (c *Client) InspectBinding(ctx context.Context, expected Target) (Binding, 
 }
 
 func (c *Client) readBinding(ctx context.Context) (bindingRecord, error) {
-	results, err := c.request(ctx, [][]any{{inspectBindingSQL, bindingSchemaSQL}}, false)
+	results, err := c.request(ctx, [][]any{{inspectBindingSQL, bindingSchemaSQL, bindingSchemaV2SQL}}, false)
 	if err != nil {
 		return bindingRecord{}, err
 	}
@@ -207,7 +209,7 @@ func (c *Client) Rebind(ctx context.Context, expected Binding, newTarget Target)
 		return Binding{}, migrate.ErrInvalidArgument
 	}
 	results, err := c.request(ctx, [][]any{
-		{schemaAssertion, bindingSchemaSQL},
+		{schemaAssertion, bindingSchemaSQL, bindingSchemaV2SQL},
 		{`UPDATE "main"."gomigrate_target" SET restore_generation = ?, revision = revision + 1, previous_generation = restore_generation, previous_revision = revision WHERE singleton = 1 AND deployment_id = ? AND restore_generation = ? AND instance = ? AND endpoint = ? AND revision = ? AND (SELECT count(*) FROM main.gomigrate_target) = 1`, newTarget.RestoreGeneration, expected.Target.DeploymentID, expected.Target.RestoreGeneration, expected.Instance, expected.Endpoint, expected.Revision},
 		{changedAssertion},
 	}, true)

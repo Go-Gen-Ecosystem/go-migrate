@@ -5,18 +5,12 @@ package rqlite_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -36,92 +30,12 @@ func (f targetNativeRoundTrip) RoundTrip(req *http.Request) (*http.Response, err
 // The fixture owner must coordinate against all other clients; inspecting an
 // empty schema alone cannot establish the absence of concurrent external users.
 func TestTargetNativeRestoreGeneration(t *testing.T) {
-	if os.Getenv("GOMIGRATE_TEST_RQLITE_RESTORE") != "1" {
-		t.Skip("set GOMIGRATE_TEST_RQLITE_RESTORE=1 only for an exclusive disposable restore fixture")
-	}
-	endpoint := os.Getenv("GOMIGRATE_TEST_RQLITE_URL")
-	u, err := url.Parse(endpoint)
-	if err != nil || os.Getenv("GOMIGRATE_TEST_RQLITE_DISPOSABLE") != "1" || u.Scheme != "http" || u.User != nil || u.Port() == "" || !net.ParseIP(u.Hostname()).IsLoopback() || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		t.Fatal("restore test requires explicit disposable numeric-loopback HTTP endpoint")
-	}
-	dedicated := false
-	for _, arg := range os.Args[1:] {
-		if arg == "-test.run=^TestTargetNativeRestoreGeneration$" {
-			dedicated = true
-		}
-	}
-	if !dedicated {
-		t.Fatal("whole-node restore requires dedicated -run '^TestTargetNativeRestoreGeneration$' and no concurrent fixture users")
-	}
-	transport := &http.Transport{}
-	httpClient := &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	t.Cleanup(transport.CloseIdleConnections)
+	f := newExclusiveRqliteFixture(t)
+	endpoint, ctx, httpClient := f.endpoint, f.ctx, f.http
+	transport := httpClient.Transport
 	client, err := rqlite.NewClient(endpoint, httpClient)
 	if err != nil {
 		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	t.Cleanup(cancel)
-	request := func(method, path, contentType string, body []byte, limit int64) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, method, endpoint+path, bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
-		}
-		res, err := httpClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = res.Body.Close() }()
-		data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		if err != nil || int64(len(data)) > limit || res.StatusCode != http.StatusOK || res.Trailer.Get("X-STREAM-ERROR") != "" {
-			return nil, fmt.Errorf("bounded native admin request failed: status=%d read=%v", res.StatusCode, err)
-		}
-		return data, nil
-	}
-	sql := func(path string, statements ...string) ([]rqliteResult, error) {
-		body, err := json.Marshal(statements)
-		if err != nil {
-			return nil, err
-		}
-		data, err := request(http.MethodPost, path, "application/json", body, 64<<10)
-		if err != nil {
-			return nil, err
-		}
-		var envelope struct {
-			Error   string         `json:"error"`
-			Results []rqliteResult `json:"results"`
-		}
-		if err := json.Unmarshal(data, &envelope); err != nil {
-			return nil, err
-		}
-		if envelope.Error != "" || len(envelope.Results) != len(statements) {
-			return nil, fmt.Errorf("unexpected native SQL envelope")
-		}
-		for _, result := range envelope.Results {
-			if result.Error != "" {
-				return nil, fmt.Errorf("native SQL failed")
-			}
-		}
-		return envelope.Results, nil
-	}
-	const read = "/db/query?level=strong"
-	schema := func() ([][]any, error) {
-		rows, err := sql(read, "SELECT type,name,sql FROM main.sqlite_schema ORDER BY type,name")
-		if err != nil {
-			return nil, err
-		}
-		return rows[0].Values, nil
-	}
-	initial, err := schema()
-	if err != nil || len(initial) != 0 {
-		t.Fatal("restore fixture must have no schema objects; retained for owner inspection")
-	}
-	metadata, err := sql(read, "PRAGMA main.user_version", "PRAGMA main.application_id")
-	if err != nil || len(metadata) != 2 || metadata[0].scalar() != float64(0) || metadata[1].scalar() != float64(0) {
-		t.Fatal("restore fixture must have default application metadata")
 	}
 	var entropy [32]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
@@ -141,22 +55,10 @@ func TestTargetNativeRestoreGeneration(t *testing.T) {
 		t.Fatal("enrollment returned unexpected binding")
 	}
 	owned := b0
-	controlSchema, err := schema()
-	if err != nil || len(controlSchema) != 1 || len(controlSchema[0]) != 3 || controlSchema[0][0] != "table" || controlSchema[0][1] != "gomigrate_target" {
-		t.Fatal("unexpected enrollment schema; retained for owner inspection")
-	}
+	controlSchema := f.controlSchema("gomigrate_target")
 	verifyOwned := func() error {
-		metadata, err := sql(read, "PRAGMA main.user_version", "PRAGMA main.application_id")
-		if err != nil || len(metadata) != 2 || metadata[0].scalar() != float64(0) || metadata[1].scalar() != float64(0) {
-			return fmt.Errorf("fixture application metadata ownership not verified")
-		}
-		currentSchema, err := schema()
-		if err != nil || !reflect.DeepEqual(currentSchema, controlSchema) {
-			return fmt.Errorf("control schema ownership not verified")
-		}
-		binding, err := client.InspectBinding(ctx, owned.Target)
-		if err != nil || binding != owned {
-			return fmt.Errorf("control binding ownership not verified")
+		if !f.owns(client, owned, controlSchema) {
+			return errors.New("control schema/binding ownership not verified")
 		}
 		return nil
 	}
@@ -165,22 +67,19 @@ func TestTargetNativeRestoreGeneration(t *testing.T) {
 			t.Errorf("retained target control: %v", err)
 			return
 		}
-		if _, err := sql("/db/execute?transaction", "DROP TABLE main.gomigrate_target"); err != nil {
+		if _, err := f.sqlAt("/db/execute?transaction", "DROP TABLE main.gomigrate_target"); err != nil {
 			t.Error(err)
 			return
 		}
-		remaining, err := schema()
-		if err != nil || len(remaining) != 0 {
+		remaining := f.schema()
+		if len(remaining) != 0 {
 			t.Error("target cleanup absence unconfirmed")
 		}
 	})
 	if err := verifyOwned(); err != nil {
 		t.Fatal(err)
 	}
-	backup, err := request(http.MethodGet, "/db/backup", "", nil, 1<<20)
-	if err != nil || !bytes.HasPrefix(backup, []byte("SQLite format 3\x00")) {
-		t.Fatalf("bounded SQLite backup failed: %v", err)
-	}
+	backup := f.snapshot()
 	bpre, err := client.Rebind(ctx, b0, gpre)
 	if err != nil {
 		t.Fatal(err)
@@ -192,22 +91,7 @@ func TestTargetNativeRestoreGeneration(t *testing.T) {
 	if err := verifyOwned(); err != nil {
 		t.Fatal(err)
 	}
-	load, err := request(http.MethodPost, "/db/load", "application/octet-stream", backup, 64<<10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var loadResult struct {
-		Error   string         `json:"error"`
-		Results []rqliteResult `json:"results"`
-	}
-	if err := json.Unmarshal(load, &loadResult); err != nil || loadResult.Error != "" {
-		t.Fatalf("restore returned invalid/error envelope: %v", err)
-	}
-	for _, result := range loadResult.Results {
-		if result.Error != "" {
-			t.Fatal("restore SQL error")
-		}
-	}
+	f.load(backup)
 	owned = b0
 	if err := verifyOwned(); err != nil {
 		t.Fatalf("same-endpoint restore did not restore G0: %v", err)

@@ -1143,7 +1143,7 @@ DDL preserved its definition and changed that storage ID. A restricted
 reader can see an empty catalog result for an existing table. Treat
 `Unknown` or an inspection error as inconclusive.
 
-### rqlite table catalogs
+### rqlite table migrations
 
 `gomigrate --driver rqlite --dir migrations lint` validates local table
 migrations without a database connection. Each `<version>_<name>.up.sql`
@@ -1181,8 +1181,28 @@ identities. Its SQL execute permission applies to the whole database.
 [rqlite permissions](https://rqlite.io/docs/guides/security/)
 
 Bindings include the configured endpoint. Rebinding a copied coordinator at
-a different endpoint is refused. Native rqlite migration execution and MCP
-approval binding are pending.
+a different endpoint is refused.
+
+#### Executing a reviewed rqlite migration in Go
+
+Construct a runner with `rqlite.NewRunner(client, target, catalog)`. Call
+`Initialize` explicitly on the enrolled database, then use `Plan(ctx, migrate.Up)`
+to review the next change. Pass its ID to `Execute(ctx, migrate.Up, approvedID)`.
+The write transaction checks the target generation, journal state and table
+evidence before applying the DDL and recording the change. A stale approval
+requires a new review. After an ambiguous commit response, look up the
+approved ID using `Receipt`. A missing receipt alone cannot establish that a
+request still in flight will fail.
+
+The default mode preserves the table definition and refuses automatic drops.
+To opt in to automatic rollback, construct the runner with
+`rqlite.RunnerOptions{MarkedOwnership: true}` before planning the installation.
+The reviewed CREATE then includes an ownership marker. Copying the marker
+and the complete definition into a replacement table can reproduce the same
+evidence. Restrict DDL access where automatic rollback is enabled. Rollback
+also refuses a table with a user-created index or incoming foreign key, and
+refuses schemas containing views or triggers. These checks run again inside
+the write transaction.
 
 ### Amazon Redshift
 

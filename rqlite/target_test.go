@@ -30,6 +30,7 @@ type targetWire struct {
 	loseReply     bool
 	bound         map[string]bool
 	beforeExecute func()
+	afterExecute  func(*sql.Tx) error
 	requests      int
 }
 
@@ -148,6 +149,14 @@ func (w *targetWire) RoundTrip(req *http.Request) (*http.Response, error) {
 			results = append(results, map[string]any{"error": err.Error()})
 			failed = true
 			break
+		}
+	}
+	if write && !failed && w.afterExecute != nil {
+		hook := w.afterExecute
+		w.afterExecute = nil
+		if err := hook(tx); err != nil {
+			results = append(results, map[string]any{"error": err.Error()})
+			failed = true
 		}
 	}
 	if tx != nil {
