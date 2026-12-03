@@ -558,8 +558,8 @@ func (p *nativeBoltRelay) clientPump(pair *nativeBoltPair) {
 			if holdAt > 0 && nativeBoltForward(pair.server, data[:holdAt]) != nil {
 				return
 			}
-			_ = pair.client.Close()
 			close(p.hit)
+			_ = pair.client.Close()
 			<-p.release
 			return
 		}
@@ -623,15 +623,79 @@ func (p *nativeBoltRelay) serverPump(pair *nativeBoltPair) {
 				_ = nativeBoltForward(pair.client, withheld)
 				return
 			}
-			// The actual server SUCCESS is deliberately discarded after COMMIT.
+			// Publish the verified SUCCESS before disconnecting the driver. On
+			// disconnect Execute can immediately return an unknown outcome.
+			close(p.hit)
 			_ = pair.client.Close()
 			_ = pair.server.Close()
-			close(p.hit)
 			return
 		}
 		if nativeBoltForward(pair.client, buffer[:n]) != nil {
 			return
 		}
+	}
+}
+
+// Observe what the driver can see the instant the relay disconnects it.
+type nativeBoltClientConn struct {
+	net.Conn
+	atClose func()
+}
+
+func (c nativeBoltClientConn) Close() error {
+	c.atClose()
+	return c.Conn.Close()
+}
+
+func TestBoltFaultIsRecordedBeforeClientDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode nativeBoltFaultMode
+	}{
+		{"lost_commit_reply", nativeBoltLoseCommitReply},
+		{"held_commit_request", nativeBoltHoldCommitRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, driver := net.Pipe()
+			server, database := net.Pipe()
+			for _, conn := range []net.Conn{client, driver, server, database} {
+				t.Cleanup(func() { _ = conn.Close() })
+				if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			relay := &nativeBoltRelay{mode: tc.mode, hit: make(chan struct{}), release: make(chan struct{})}
+			relay.releaseOriginal()
+			disconnected := false
+			pair := &nativeBoltPair{client: nativeBoltClientConn{client, func() {
+				disconnected = true
+				select {
+				case <-relay.hit:
+				default:
+					t.Error("driver could observe disconnect before the COMMIT fault was recorded")
+				}
+			}}, server: server}
+			writeDone := make(chan error, 1)
+			if tc.mode == nativeBoltLoseCommitReply {
+				pair.awaitingCommitReply = true
+				go func() {
+					_, err := database.Write([]byte{0, 3, 0xb1, 0x70, 0xa0, 0, 0}) // SUCCESS {}
+					writeDone <- err
+				}()
+				relay.serverPump(pair)
+			} else {
+				relay.arm("DROP CONSTRAINT example")
+				pair.sawApplication = true
+				go func() {
+					_, err := driver.Write([]byte{0, 2, 0xb0, 0x12, 0, 0}) // COMMIT
+					writeDone <- err
+				}()
+				relay.clientPump(pair)
+			}
+			if err := <-writeDone; err != nil || !disconnected {
+				t.Fatalf("fault did not disconnect the driver: disconnected=%t, write error=%v", disconnected, err)
+			}
+		})
 	}
 }
 
@@ -650,6 +714,12 @@ func nativeRunnerApp(t *testing.T, f nativeRunnerFixture, name, label string, pr
 			if len(rows) != 0 {
 				t.Fatal("native application schema unexpectedly exists")
 			}
+			if constraint {
+				constraints, err := f.http.query(ctx, "SHOW CONSTRAINTS YIELD name WHERE name=$name RETURN name", map[string]any{"name": name})
+				if err != nil || len(constraints) != 0 {
+					t.Fatalf("expected the uniqueness constraint to be absent: rows=%d, err=%v", len(constraints), err)
+				}
+			}
 			return 0
 		}
 		if len(rows) == 1 && nativeCatalogString(t, rows[0], "state") == "ONLINE" {
@@ -663,7 +733,7 @@ func nativeRunnerApp(t *testing.T, f nativeRunnerFixture, name, label string, pr
 					t.Fatal("native uniqueness backing index has a different owner")
 				}
 				constraints, err := f.http.query(ctx, "SHOW CONSTRAINTS YIELD name,type,labelsOrTypes,properties,ownedIndex WHERE name=$name RETURN name,type,labelsOrTypes,properties,ownedIndex", map[string]any{"name": name})
-				if err != nil || len(constraints) != 1 || nativeCatalogString(t, constraints[0], "type") != "UNIQUENESS" || nativeCatalogString(t, constraints[0], "ownedIndex") != name {
+				if err != nil || len(constraints) != 1 || nativeCatalogString(t, constraints[0], "type") != "UNIQUENESS" || nativeCatalogString(t, constraints[0], "ownedIndex") != name || !slices.Equal(nativeCatalogStrings(t, constraints[0], "labelsOrTypes"), []string{label}) || !slices.Equal(nativeCatalogStrings(t, constraints[0], "properties"), properties) {
 					t.Fatal("native uniqueness constraint metadata differs from approved catalog")
 				}
 			} else if !bytes.Equal(row["owningConstraint"], []byte("null")) {
@@ -902,9 +972,17 @@ func TestNativeNeo4jRunnerConcurrentClients(t *testing.T) {
 
 func nativeRunnerFaultExecute(t *testing.T, runner *native.Runner, relay *nativeBoltRelay, plan native.Plan) error {
 	t.Helper()
+	return nativeBoltFaultCall(t, relay, func(ctx context.Context) error {
+		_, err := runner.Execute(ctx, plan.Direction, plan.ID)
+		return err
+	})
+}
+
+func nativeBoltFaultCall(t *testing.T, relay *nativeBoltRelay, call func(context.Context) error) error {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	result, done := make(chan error, 1), make(chan struct{})
-	go func() { defer close(done); _, err := runner.Execute(ctx, plan.Direction, plan.ID); result <- err }()
+	go func() { defer close(done); result <- call(ctx) }()
 	t.Cleanup(func() {
 		cancel()
 		relay.releaseOriginal()
@@ -915,20 +993,20 @@ func nativeRunnerFaultExecute(t *testing.T, runner *native.Runner, relay *native
 		}
 	})
 	select {
-	case <-relay.hit:
 	case err := <-result:
 		select {
 		case <-relay.hit:
 			return err
 		default:
-			t.Fatal("native execution ended before the exact application COMMIT fault was engaged")
+			// The public dirty error has a fixed message. Include the underlying
+			// runner errors, which have already been sanitized by the adapter.
+			var joined interface{ Unwrap() []error }
+			var causes []error
+			if errors.As(err, &joined) {
+				causes = joined.Unwrap()
+			}
+			t.Fatalf("native call ended before the COMMIT fault (matched RUNs=%d): %v (causes: %v)", relay.count(), err, causes)
 		}
-	case <-ctx.Done():
-		t.Fatal("exact native application COMMIT was not observed before deadline")
-	}
-	select {
-	case err := <-result:
-		return err
 	case <-ctx.Done():
 		t.Fatal("faulted native execution did not return before deadline")
 	}

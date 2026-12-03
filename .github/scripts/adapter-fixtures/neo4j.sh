@@ -52,6 +52,8 @@ check_fixture() {
     TestNativeNeo4jRunnerRejectsCrossPlanAndSchemaDrift \
     TestNativeNeo4jRunnerConcurrentClients \
     TestNativeNeo4jRunnerLostCommitReplyResumesDirect \
+    TestNativeNeo4jRunnerLostCommitReplyResumesDirect/create_unique \
+    TestNativeNeo4jRunnerLostCommitReplyResumesDirect/drop_unique \
     TestNativeNeo4jRunnerUncommittedTransportLossRemainsDirty \
     TestNativeNeo4jCancelClaimFencesLiveOriginal \
     TestNativeNeo4jCancelClaimRefusesCommittedOriginal \

@@ -100,41 +100,6 @@ func nativeCancelReleaseOriginal(t *testing.T, relay *nativeBoltRelay) {
 	}
 }
 
-func nativeCancelFaultCall(t *testing.T, relay *nativeBoltRelay, call func(context.Context) error) error {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	result, done := make(chan error, 1), make(chan struct{})
-	go func() { defer close(done); result <- call(ctx) }()
-	t.Cleanup(func() {
-		cancel()
-		relay.releaseOriginal()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("owned cancellation worker did not terminate")
-		}
-	})
-	select {
-	case <-relay.hit:
-	case err := <-result:
-		select {
-		case <-relay.hit:
-			return err
-		default:
-			t.Fatal("cancellation ended before exact marker COMMIT fault")
-		}
-	case <-ctx.Done():
-		t.Fatal("exact cancellation marker COMMIT was not observed")
-	}
-	select {
-	case err := <-result:
-		return err
-	case <-ctx.Done():
-		t.Fatal("faulted cancellation did not return")
-	}
-	return nil
-}
-
 func nativeCancelAssertClean(t *testing.T, f nativeRunnerFixture, runner *native.Runner, element, token string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
@@ -317,7 +282,7 @@ func TestNativeNeo4jCancelClaimLostReplyResumesDirect(t *testing.T) {
 	cancellationRelay.watch(plan.Cypher)
 	operator := nativeRunnerOpen(t, f, cancellationRelay.address(), fstest.MapFS{})
 	cancellationRelay.arm(nativeCancelMarkerCypher(claim.CancellationToken))
-	err = nativeCancelFaultCall(t, cancellationRelay, func(ctx context.Context) error { return operator.CancelClaim(ctx, claim.Token) })
+	err = nativeBoltFaultCall(t, cancellationRelay, func(ctx context.Context) error { return operator.CancelClaim(ctx, claim.Token) })
 	if !errors.Is(err, migrate.ErrDirty) || !errors.Is(err, migrate.ErrCommitOutcomeUnknown) {
 		t.Fatal("lost cancellation COMMIT reply lost dirty/unknown outcome")
 	}
