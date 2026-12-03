@@ -1143,6 +1143,15 @@ DDL preserved its definition and changed that storage ID. A restricted
 reader can see an empty catalog result for an existing table. Treat
 `Unknown` or an inspection error as inconclusive.
 
+### rqlite table catalogs
+
+`gomigrate --driver rqlite --dir migrations lint` validates local table
+migrations without a database connection. Each `<version>_<name>.up.sql`
+creates one table with an integer or text primary key. Its optional matching
+`.down.sql` drops that table. The same validation is available through MCP
+`lint` and the Go API `rqlite.ParseCatalog(fsys)`. This profile currently
+supports offline validation only.
+
 ### Amazon Redshift
 
 Run `gomigrate lint --driver redshift --dir migrations` to review Redshift SQL offline.

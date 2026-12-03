@@ -121,7 +121,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | yugabytedb | cratedb | redshift (offline lint) | firebird | spanner")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | yugabytedb | cratedb | rqlite (offline catalog) | redshift (offline lint) | firebird | spanner")
 	pf.BoolVar(&g.preserveDDL, "preserve-ddl", false, "Spanner CREATE only: preserve original DDL without ownership marker; that installation can never automatically roll back")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")

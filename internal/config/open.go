@@ -240,6 +240,8 @@ func inferDriver(dsn string) string {
 		return CockroachDBDriver
 	case strings.HasPrefix(lower, "cratedb://"):
 		return CrateDBDriver
+	case strings.HasPrefix(lower, "rqlite://"):
+		return RQLiteDriver
 	case strings.HasPrefix(lower, "redshift://"):
 		return RedshiftDriver
 	case strings.HasPrefix(lower, "firebird://"):

@@ -68,6 +68,7 @@ var cliCodes = []struct {
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrYugabyteDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
+	{config.ErrRQLiteOffline, "invalid_argument"},
 	{config.ErrCrateDBConfig, "invalid_argument"},
 	{config.ErrFirebirdConfig, "invalid_argument"},
 	{config.ErrSpannerConfig, "invalid_argument"},

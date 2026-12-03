@@ -31,6 +31,10 @@ type Profile struct {
 	Identifier, Protected, Reserved, Type func(string) bool
 	NestedComments                        bool
 	MaxBytes                              int
+	// FoldQuotedIdentifiers applies Fold to double-quoted names as well as
+	// unquoted names. SQLite opts in because quoting does not change its
+	// identifier case comparison; the default preserves quoted names exactly.
+	FoldQuotedIdentifiers bool
 }
 
 // Definition is a validated local statement; adapters retain their public types.
@@ -153,6 +157,9 @@ func (p *parser[C]) identifier() (string, bool) {
 	quoted := len(name) >= 2 && name[0] == '"' && name[len(name)-1] == '"'
 	if quoted {
 		name = name[1 : len(name)-1]
+		if p.profile.FoldQuotedIdentifiers {
+			name = p.profile.Fold(name)
+		}
 	} else {
 		if p.profile.Reserved(name) {
 			return "", false

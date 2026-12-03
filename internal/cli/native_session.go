@@ -84,8 +84,8 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
-	if strings.EqualFold(driver, config.CrateDBDriver) {
-		return fmt.Errorf("author a version_description.up.sql CREATE TABLE and optional matching .down.sql DROP TABLE, then run lint --driver cratedb: %w", migrate.ErrInvalidArgument)
+	if strings.EqualFold(driver, config.CrateDBDriver) || strings.EqualFold(driver, config.RQLiteDriver) {
+		return fmt.Errorf("author a version_description.up.sql CREATE TABLE and optional matching .down.sql DROP TABLE, then run lint --driver %s: %w", strings.ToLower(driver), migrate.ErrInvalidArgument)
 	}
 	if isYugabyteDB(driver) {
 		return yugabyteDBCreateError()

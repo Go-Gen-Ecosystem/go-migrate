@@ -7,13 +7,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/cratedb"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/rqlite"
 )
 
 // ExitLint is the exit code when lint findings reach the --fail-on level.
@@ -33,10 +36,26 @@ type nativeLintProfile struct {
 	message  string
 }
 
+func pairedTableLint[T any](name string, parse func(fs.FS) (*T, error)) nativeLintProfile {
+	return nativeLintProfile{
+		message: name + " table catalog is valid (offline structural validation only).",
+		validate: func(g *globals, ctx context.Context, cfg config.Config) error {
+			if err := g.pairedSQLSourceOptions(cfg, name); err != nil {
+				return err
+			}
+			return validateLocalNativeCatalog(ctx, cfg.Migrations.Dir, func(fsys fs.FS) error {
+				_, err := parse(fsys)
+				return err
+			})
+		},
+	}
+}
+
 // One registration selects both the structural validator and its factual text.
 // SQL risk analysis continues through migrate.Lint for every other dialect.
 var nativeLintProfiles = map[string]nativeLintProfile{
-	config.CrateDBDriver: {validate: (*globals).validateCrateDBCatalog, message: "CrateDB table catalog is valid (offline structural validation only)."},
+	config.CrateDBDriver: pairedTableLint("CrateDB", cratedb.ParseCatalog),
+	config.RQLiteDriver:  pairedTableLint("rqlite", rqlite.ParseCatalog),
 	config.SpannerDriver: {validate: (*globals).validateSpannerCatalog, message: "Spanner GoogleSQL table catalog is valid (offline structural validation only)."},
 	config.MongoDBDriver: {validate: func(g *globals, ctx context.Context, cfg config.Config) error {
 		_, err := g.mongoCatalog(ctx, cfg.Migrations)
