@@ -66,19 +66,20 @@ type nativeProfile struct {
 }
 
 var nativeProfiles = map[string]nativeProfile{
-	config.SpannerDriver:     {name: "Spanner", sqlPreview: true, previewLanguage: "GoogleSQL"},
-	config.MongoDBDriver:     {name: "MongoDB"},
-	config.ClickHouseDriver:  {name: "ClickHouse", sqlPreview: true},
-	config.Neo4jDriver:       {name: "Neo4j", sqlPreview: true, previewLanguage: "Cypher"},
-	config.CassandraDriver:   {name: "Cassandra", sqlPreview: true, previewLanguage: "CQL"},
-	config.ScyllaDBDriver:    {name: "ScyllaDB", sqlPreview: true, previewLanguage: "CQL"},
-	config.CockroachDBDriver: {name: "CockroachDB", sqlPreview: true, previewLanguage: "SQL"},
-	config.YugabyteDBDriver:  {name: "YugabyteDB", sqlPreview: true, previewLanguage: "YSQL"},
-	config.CrateDBDriver:     {name: "CrateDB", sqlPreview: true, previewLanguage: "SQL"},
-	config.RQLiteDriver:      {name: "rqlite", sqlPreview: true, previewLanguage: "SQLite SQL"},
-	config.FirebirdDriver:    {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
-	config.RedshiftDriver:    {name: "Redshift", sqlPreview: true, previewLanguage: "SQL"},
-	config.QLDriver:          {name: "QL", sqlPreview: true, previewLanguage: "table SQL"},
+	config.SpannerDriver:         {name: "Spanner", sqlPreview: true, previewLanguage: "GoogleSQL"},
+	config.MongoDBDriver:         {name: "MongoDB"},
+	config.ClickHouseDriver:      {name: "ClickHouse", sqlPreview: true},
+	config.Neo4jDriver:           {name: "Neo4j", sqlPreview: true, previewLanguage: "Cypher"},
+	config.CassandraDriver:       {name: "Cassandra", sqlPreview: true, previewLanguage: "CQL"},
+	config.ScyllaDBDriver:        {name: "ScyllaDB", sqlPreview: true, previewLanguage: "CQL"},
+	config.CockroachDBDriver:     {name: "CockroachDB", sqlPreview: true, previewLanguage: "SQL"},
+	config.YugabyteDBDriver:      {name: "YugabyteDB", sqlPreview: true, previewLanguage: "YSQL"},
+	config.CrateDBDriver:         {name: "CrateDB", sqlPreview: true, previewLanguage: "SQL"},
+	config.RQLiteDriver:          {name: "rqlite", sqlPreview: true, previewLanguage: "SQLite SQL"},
+	config.FirebirdDriver:        {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
+	config.ClickHouseCloudDriver: {name: "ClickHouse Cloud", sqlPreview: true, previewLanguage: "SQL"},
+	config.RedshiftDriver:        {name: "Redshift", sqlPreview: true, previewLanguage: "SQL"},
+	config.QLDriver:              {name: "QL", sqlPreview: true, previewLanguage: "table SQL"},
 }
 
 func nativeProfileFor(driver string) (nativeProfile, bool) {
@@ -142,7 +143,7 @@ func nativePreviewOrRun(ctx context.Context, s *session, request nativeRequest, 
 // An unresolved native write carries no applied list: an empty list could imply
 // that no effects committed or no durable ClickHouse claim needs recovery.
 func nativeRunData(data runJSON, err error) any {
-	if errors.Is(err, migrate.ErrCommitOutcomeUnknown) || errors.Is(err, migrate.ErrDirty) || errors.Is(err, clickhouse.ErrJournalWriteUnknown) {
+	if errors.Is(err, migrate.ErrCommitOutcomeUnknown) || errors.Is(err, migrate.ErrDirty) || errors.Is(err, clickhouse.ErrJournalWriteUnknown) || errors.Is(err, clickhouse.ErrCloudUnresolved) {
 		return nil
 	}
 	return data

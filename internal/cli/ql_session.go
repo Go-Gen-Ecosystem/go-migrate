@@ -72,7 +72,7 @@ func (g *globals) openQL(ctx context.Context, cfg config.Config, operation strin
 		if plan.Version != "" {
 			row.AutomaticRollback = &eligible
 		}
-		return singleSchemaStep{id: plan.ID, direction: plan.Direction, row: row, sql: plan.SQL, ownershipMode: "marked", warning: "QL records a creation-specific ownership index. Automatic rollback requires the exact definition and marker; copied private metadata or file replacement/restoration do not prove physical identity."}
+		return singleSchemaStep{id: plan.ID, direction: plan.Direction, row: row, sql: plan.SQL, review: nativeReviewMetadata{OwnershipMode: "marked", Warning: "QL records a creation-specific ownership index. Automatic rollback requires the exact definition and marker; copied private metadata or file replacement/restoration do not prove physical identity."}}
 	}}
 	return &session{native: s, cfg: cfg, dialect: config.QLDriver}, nil
 }

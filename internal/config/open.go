@@ -153,6 +153,9 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if strings.EqualFold(db.Driver, ClickHouseCloudDriver) || strings.HasPrefix(db.DSN, "clickhouse:") && (strings.Contains(db.DSN, "gomigrate_service=") || strings.Contains(db.DSN, "gomigrate_generation=")) {
+		return "", "", ErrClickHouseCloudConfig
+	}
 	if qlSelected(db) {
 		return "", "", ErrQLConfig
 	}
@@ -228,7 +231,7 @@ const MongoDBDriver = "mongodb"
 // ClickHouseDriver selects the self-managed ClickHouse profile.
 const ClickHouseDriver = "clickhouse"
 
-// ClickHouseCloudDriver selects offline validation for Shared Catalog DDL.
+// ClickHouseCloudDriver selects the dedicated verified-TLS managed profile.
 const ClickHouseCloudDriver = "clickhouse-cloud"
 
 // Neo4jDriver selects a native Cypher migration catalog.

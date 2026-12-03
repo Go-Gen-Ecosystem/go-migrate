@@ -69,7 +69,7 @@ func projectRedshiftPlan(plan redshift.Plan) singleSchemaStep {
 			row.Statements = append(row.Statements, plan.MetadataSQL)
 		}
 	}
-	return singleSchemaStep{id: plan.ID, direction: plan.Direction, row: row, redshiftBinding: &plan.Binding}
+	return singleSchemaStep{id: plan.ID, direction: plan.Direction, row: row, review: nativeReviewMetadata{RedshiftBinding: &plan.Binding}}
 }
 
 func (s *redshiftSession) checkApply(ctx context.Context, req nativeRequest, expected string) ([]migrate.Finding, error) {

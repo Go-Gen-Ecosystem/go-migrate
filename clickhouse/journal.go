@@ -280,7 +280,11 @@ func journalAppendFits(used int, revision uint64, record journalRecord, payloadB
 }
 
 func (j *Journal) insertQuery() string {
-	return "INSERT INTO " + j.table + " (revision, payload) SETTINGS keeper_map_strict_mode = 1, async_insert = 0 VALUES (?, ?)"
+	return keeperInsertQuery(j.table)
+}
+
+func keeperInsertQuery(table string) string {
+	return "INSERT INTO " + table + " (revision, payload) SETTINGS keeper_map_strict_mode = 1, async_insert = 0 VALUES (?, ?)"
 }
 
 func journalWriteError(ctx context.Context, outcome error) error {

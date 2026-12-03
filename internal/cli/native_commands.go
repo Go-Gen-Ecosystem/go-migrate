@@ -60,6 +60,7 @@ func runNativeCommand(ctx context.Context, p *printer, s *session, req nativeReq
 	}
 	p.emit(data, func() {
 		p.rqliteTarget(data.Target)
+		p.cloudReview(data.nativeReviewMetadata)
 		if data.OwnershipMode != "" {
 			p.printf("Ownership mode: %s\nWarning: %s\n", data.OwnershipMode, data.Warning)
 		}

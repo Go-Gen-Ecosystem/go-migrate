@@ -71,6 +71,9 @@ var cliCodes = []struct {
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrYugabyteDBConfig, "invalid_argument"},
 	{config.ErrRedshiftConfig, "invalid_argument"},
+	{config.ErrClickHouseCloudConfig, "invalid_argument"},
+	{clickhouse.ErrCloudUnresolved, "clickhouse_cloud_unresolved"},
+	{clickhouse.ErrJournalConflict, "clickhouse_journal_conflict"},
 	{redshift.ErrConfig, "invalid_argument"},
 	{config.ErrRQLiteConfig, "invalid_argument"},
 	{config.ErrCrateDBConfig, "invalid_argument"},
@@ -190,6 +193,7 @@ func clickHouseOutcomeCodes(err error) []string {
 	}{
 		{clickhouse.ErrJournalWriteUnknown, "clickhouse_journal_write_unknown"},
 		{clickhouse.ErrSubmit, "clickhouse_submission_unknown"},
+		{clickhouse.ErrCloudUnresolved, "clickhouse_cloud_unresolved"},
 		{clickhouse.ErrJournalConflict, "clickhouse_journal_conflict"},
 		{clickhouse.ErrJournalState, "clickhouse_journal_state"},
 		{clickhouse.ErrRead, "clickhouse_metadata_unavailable"},
@@ -304,18 +308,33 @@ func (m migrationJSON) label() string {
 	return migrate.Migration{Version: m.Version, Description: m.Description, Repeatable: m.Repeatable}.Label()
 }
 
+// Native review metadata stays at the top level of both JSON envelopes. One
+// projection carries the same trusted target and ownership policy to CLI/MCP.
+type nativeReviewMetadata struct {
+	OwnershipMode   string                   `json:"ownership_mode,omitempty"`
+	Warning         string                   `json:"warning,omitempty"`
+	Target          *rqliteReviewTargetJSON  `json:"target,omitempty"`
+	RedshiftBinding *redshift.Binding        `json:"redshift_binding,omitempty"`
+	CloudBinding    *clickhouse.CloudBinding `json:"cloud_binding,omitempty"`
+}
+
+func (review nativeReviewMetadata) afterExecute(applied bool) nativeReviewMetadata {
+	if applied && review.Target != nil {
+		target := *review.Target
+		target.JournalRevision++
+		review.Target = &target
+	}
+	return review
+}
+
 type planJSON struct {
+	nativeReviewMetadata
 	DryRun    bool   `json:"dry_run"`
 	Direction string `json:"direction"`
 	// PlanID binds an approval to execution: pass it to --expect-plan (CLI)
 	// or plan_id (MCP) and the run fails with plan_changed if anything differs.
 	PlanID     string          `json:"plan_id"`
 	Migrations []migrationJSON `json:"migrations"`
-	// OwnershipMode and Warning describe native installation rollback policy.
-	OwnershipMode   string                  `json:"ownership_mode,omitempty"`
-	Warning         string                  `json:"warning,omitempty"`
-	Target          *rqliteReviewTargetJSON `json:"target,omitempty"`
-	RedshiftBinding *redshift.Binding       `json:"redshift_binding,omitempty"`
 	// Callbacks run around the migrations, even when none is pending.
 	Callbacks []callbackJSON `json:"callbacks,omitempty"`
 }
@@ -348,12 +367,9 @@ func newPlan(m *migrate.Migrator, dir migrate.Direction, ms []migrate.Migration,
 }
 
 type runJSON struct {
-	RedshiftBinding *redshift.Binding       `json:"redshift_binding,omitempty"`
-	Direction       string                  `json:"direction"`
-	Applied         []migrationJSON         `json:"applied"`
-	Target          *rqliteReviewTargetJSON `json:"target,omitempty"`
-	OwnershipMode   string                  `json:"ownership_mode,omitempty"`
-	Warning         string                  `json:"warning,omitempty"`
+	nativeReviewMetadata
+	Direction string          `json:"direction"`
+	Applied   []migrationJSON `json:"applied"`
 }
 
 func newRun(r *migrate.Result) runJSON {

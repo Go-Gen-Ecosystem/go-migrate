@@ -6,13 +6,58 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
+	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 )
 
 const cliCloudCreate = "CREATE TABLE testdb.accounts (id UInt64) ENGINE = MergeTree ORDER BY id"
+
+func TestClickHouseCloudReviewAndUnknownOutcome(t *testing.T) {
+	binding := clickhouse.CloudBinding{Target: clickhouse.CloudTarget{Endpoint: "service.region.clickhouse.cloud:9440", ServiceID: "12345678-1234-1234-1234-123456789abc", Database: "testdb", RestoreGeneration: strings.Repeat("a", 64)}, DatabaseUUID: "22345678-1234-1234-1234-123456789abc"}
+	plan := clickhouse.CloudPlan{Plan: clickhouse.Plan{ID: strings.Repeat("b", 64), Version: "1", Direction: migrate.Up, SQL: cliCloudCreate}, Binding: binding}
+	step := projectCloudPlan(plan)
+	view := singleSchemaPlan(step.id, step.direction, step.row, step.sql)
+	view.nativeReviewMetadata = step.review
+	encoded, err := json.Marshal(view)
+	if err != nil || !strings.Contains(string(encoded), `"cloud_binding"`) || strings.Contains(string(encoded), `"nativeReviewMetadata"`) || view.CloudBinding.Target != binding.Target || len(view.Migrations) != 1 || view.Migrations[0].AutomaticRollback == nil || *view.Migrations[0].AutomaticRollback || !view.Migrations[0].NoTransaction || len(view.Migrations[0].Statements) != 1 || view.Migrations[0].Statements[0] != plan.SQL {
+		t.Fatal("Cloud review omitted exact approval metadata")
+	}
+	var output bytes.Buffer
+	(&printer{w: &output}).planData(view, config.ClickHouseCloudDriver)
+	for _, value := range []string{binding.Target.Endpoint, binding.Target.ServiceID, binding.Target.RestoreGeneration, binding.DatabaseUUID, plan.SQL, "operator assertions"} {
+		if !strings.Contains(output.String(), value) {
+			t.Fatal("human preview omitted Cloud binding")
+		}
+	}
+	unknown := errors.Join(migrate.ErrDirty, clickhouse.ErrCloudUnresolved)
+	codes := errorCodes(unknown)
+	if len(codes) < 2 || codes[0] != "dirty" || codes[1] != "clickhouse_cloud_unresolved" || nativeRunData(runJSON{}, unknown) != nil {
+		t.Fatalf("unknown outcome implied safe replay: %v", codes)
+	}
+	before := &rqliteReviewTargetJSON{JournalRevision: 9}
+	review := nativeReviewMetadata{Target: before}.afterExecute(true)
+	if before.JournalRevision != 9 || review.Target.JournalRevision != 10 {
+		t.Fatal("shared review changed rqlite journal-revision semantics")
+	}
+}
+
+func TestClickHouseCloudMCPRejectsSelfApprovalWithoutDial(t *testing.T) {
+	cloudCLICatalog(t)
+	cs := connectMCP(t, mcpGlobals(map[string]string{"GOMIGRATE_DRIVER": "clickhouse-cloud", "GOMIGRATE_DSN": "clickhouse://operator:private-password@service.region.clickhouse.cloud:9440/testdb?gomigrate_service=12345678-1234-1234-1234-123456789abc&gomigrate_generation=" + strings.Repeat("a", 64)}))
+	for _, tool := range []string{"apply", "rollback"} {
+		e, failed := call(t, cs, tool, map[string]any{"confirm": true, "plan_id": strings.Repeat("b", 64)})
+		if !failed || e.Error == nil || e.Error.Code != "operator_approval_required" || strings.Contains(e.Error.Message, "private-password") {
+			t.Fatalf("Cloud self-approval %s=%+v", tool, e)
+		}
+	}
+}
 
 func cloudCLICatalog(t *testing.T) {
 	t.Helper()
@@ -90,14 +135,14 @@ func TestClickHouseCloudOnlineCommandsFailClosed(t *testing.T) {
 	} {
 		args := append([]string{"--driver", "clickhouse-cloud", "--dsn", "clickhouse://user:private-password@127.0.0.1:1/testdb", "-o", "json"}, command...)
 		out, code := runCLI(t, nil, args...)
-		if code != ExitError || decode(t, out).OK || !strings.Contains(out, "unavailable") || strings.Contains(out, "private-password") || strings.Contains(out, "connection refused") {
+		if code != ExitError || decode(t, out).OK || strings.Contains(out, "private-password") || strings.Contains(out, "connection refused") {
 			t.Fatalf("Cloud online command did not fail locally (%v)=%d %s", command, code, out)
 		}
 	}
 	assertCloudCatalogUnchanged(t)
 }
 
-func TestClickHouseCloudMCPDatabaseSessionsAreUnavailable(t *testing.T) {
+func TestClickHouseCloudMCPMalformedSessionsFailClosed(t *testing.T) {
 	cloudCLICatalog(t)
 	cs := connectMCP(t, mcpGlobals(map[string]string{
 		"GOMIGRATE_DRIVER": "clickhouse-cloud",
@@ -105,7 +150,7 @@ func TestClickHouseCloudMCPDatabaseSessionsAreUnavailable(t *testing.T) {
 	}))
 	for _, tool := range []string{"status", "validate", "plan", "apply", "rollback"} {
 		env, failed := call(t, cs, tool, nil)
-		if !failed || env.OK || env.Error == nil || !strings.Contains(env.Error.Message, "unavailable") || strings.Contains(env.Error.Message, "private-password") {
+		if !failed || env.OK || env.Error == nil || strings.Contains(env.Error.Message, "private-password") {
 			t.Fatalf("Cloud MCP operation %s=%+v", tool, env)
 		}
 	}

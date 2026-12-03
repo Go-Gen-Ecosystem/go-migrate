@@ -19,8 +19,8 @@ import (
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
-	"github.com/go-gen-ecosystem/go-migrate/internal/cli"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	"github.com/go-gen-ecosystem/go-migrate/internal/testfixture/managedcli"
 	native "github.com/go-gen-ecosystem/go-migrate/redshift"
 )
 
@@ -86,36 +86,10 @@ func TestManagedRedshiftConformance(t *testing.T) {
 			t.Fatal("write private managed source failed")
 		}
 	}
-	lookup := func(key string) (string, bool) {
-		switch key {
-		case "GOMIGRATE_DRIVER":
-			return "redshift", true
-		case "GOMIGRATE_DSN":
-			return dsn, true
-		}
-		return "", false
+	run := func(args ...string) (managedcli.Envelope, error) {
+		return managedcli.Run(ctx, config.RedshiftDriver, dsn, dir, args...)
 	}
-	run := func(args ...string) (bool, json.RawMessage, string) {
-		t.Helper()
-		var stdout, stderr bytes.Buffer
-		code := cli.Run(ctx, "managed-source", append([]string{"--dir", dir, "--output", "json"}, args...), &stdout, &stderr, lookup)
-		var envelope struct {
-			OK    bool            `json:"ok"`
-			Data  json.RawMessage `json:"data"`
-			Error *struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		if stdout.Len() > 256<<10 || json.Unmarshal(stdout.Bytes(), &envelope) != nil || envelope.OK != (code == 0) {
-			t.Fatal("managed CLI envelope/exit contract failed")
-		}
-		failure := ""
-		if envelope.Error != nil {
-			failure = envelope.Error.Code
-		}
-		return envelope.OK, envelope.Data, failure
-	}
-	if ok, _, _ := run("bootstrap"); !ok {
+	if result, err := run("bootstrap"); err != nil || !result.OK {
 		t.Fatal("managed CLI bootstrap failed")
 	}
 	cat, err := native.ParseCatalog(os.DirFS(dir))
@@ -141,20 +115,20 @@ func TestManagedRedshiftConformance(t *testing.T) {
 		t.Fatal("managed initial plan failed")
 	}
 	f.objects[up.Table] = managedObject{marker: "gomigrate:redshift:v1:" + up.Marker}
-	ok, data, _ := run("up", "--dry-run")
+	result, err := run("up", "--dry-run")
 	var preview struct {
 		PlanID     string `json:"plan_id"`
 		Migrations []struct {
 			Statements []string `json:"statements"`
 		} `json:"migrations"`
 	}
-	if !ok || json.Unmarshal(data, &preview) != nil || preview.PlanID != up.ID || len(preview.Migrations) != 1 || len(preview.Migrations[0].Statements) != 2 || preview.Migrations[0].Statements[0] != up.DDL || preview.Migrations[0].Statements[1] != up.MetadataSQL || !bytes.Contains(data, []byte(target.Namespace)) {
+	if err != nil || !result.OK || json.Unmarshal(result.Data, &preview) != nil || preview.PlanID != up.ID || len(preview.Migrations) != 1 || len(preview.Migrations[0].Statements) != 2 || preview.Migrations[0].Statements[0] != up.DDL || preview.Migrations[0].Statements[1] != up.MetadataSQL || !bytes.Contains(result.Data, []byte(target.Namespace)) {
 		t.Fatal("managed CLI preview omitted SQL or actual target binding")
 	}
-	if ok, _, code := run("up", "--expect-plan", strings.Repeat("0", 64)); ok || code != "plan_changed" {
+	if result, err := run("up", "--expect-plan", strings.Repeat("0", 64)); err != nil || result.OK || result.Error == nil || result.Error.Code != "plan_changed" {
 		t.Fatal("managed CLI accepted wrong approval")
 	}
-	if ok, _, _ := run("up", "--expect-plan", up.ID); !ok {
+	if result, err := run("up", "--expect-plan", up.ID); err != nil || !result.OK {
 		t.Fatal("managed CLI approved Up failed")
 	}
 	f.capture(t, ctx, up.Table, "gomigrate:redshift:v1:"+up.Marker)
@@ -164,7 +138,7 @@ func TestManagedRedshiftConformance(t *testing.T) {
 	if _, found, err := runner.Receipt(ctx, up.ID); err != nil || !found {
 		t.Fatal("managed Up receipt absent")
 	}
-	if ok, data, _ := run("receipt", "--plan-id", up.ID); !ok || !bytes.Contains(data, []byte(`"found":true`)) {
+	if result, err := run("receipt", "--plan-id", up.ID); err != nil || !result.OK || !bytes.Contains(result.Data, []byte(`"found":true`)) {
 		t.Fatal("managed CLI receipt evidence failed")
 	}
 	if err = runner.Validate(ctx); err != nil {

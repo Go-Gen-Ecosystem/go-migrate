@@ -490,7 +490,7 @@ The CLI equivalents are `gomigrate inspect-claim` and `gomigrate resume`.
 Both use the configured database and cluster. Their evidence comes from Keeper
 and the DDL queue, so the original migration directory can be offline.
 
-### Validate a ClickHouse Cloud catalog offline
+### ClickHouse Cloud
 
 Use `gomigrate --driver clickhouse-cloud --dir ./migrations lint` to review
 versioned table DDL for the Shared Catalog. The MCP `lint` tool uses the
@@ -499,10 +499,35 @@ contain `CREATE TABLE analytics.events (id UInt64) ENGINE = MergeTree ORDER BY i
 ClickHouse Cloud selects the shared table engine. The compiler rejects
 `ON CLUSTER`, conflicting database qualifiers and operations on the migration
 history table. Supply `database.name` to check every file against a particular
-database. The CLI `create` command scaffolds local files. The MCP
-`create_migration` tool checks authored SQL with the same compiler. Live
-planning, execution and recovery on ClickHouse Cloud remain pending.
-[ClickHouse Cloud compatibility](https://clickhouse.com/docs/whats-new/cloud-compatibility)
+database. The CLI `create` command scaffolds local files.
+
+The experimental Cloud runner installs one new table per approved plan.
+Its CREATE statement is limited to 4 KiB of source SQL. Each completed
+migration consumes two journal events, a claim and a completion. The runner
+reserves space for both before dispatch.
+For `--driver clickhouse-cloud`, use a `clickhouse://` URI with one
+hostname-verified `*.clickhouse.cloud` native endpoint, explicit credentials
+and a database. Set the URI parameters `gomigrate_service` to the operator's
+service UUID and `gomigrate_generation` to a 64-digit lowercase hexadecimal
+generation stored outside database backups. The runner also reads the live
+Shared database UUID. The operator-supplied service UUID and the observed
+database UUID are separate fields in the approval.
+Restoring a database requires fencing the old writers. A change to the
+external generation blocks use of the existing journal. Support for Cloud
+journal rebinding remains pending.
+
+Run `bootstrap` to create the KeeperMap journal, then review `up --sql`.
+The plan contains the table UUID, ownership comment and exact CREATE statement.
+Execute with `up --expect-plan ID`. A strict journal insertion grants one
+runner the right to issue that CREATE. Automatic rollback is unavailable for
+this profile because a name-based DROP can target a replacement table.
+
+If the CREATE response is lost, `inspect-claim` shows the outstanding
+operation. `resume` can record completion when the server's query log and
+the table's UUID, marker and definition confirm that exact dispatch.
+Missing or expired evidence leaves the claim unresolved. This profile requires
+a passing test on a disposable managed service before production use.
+[ClickHouse Cloud compatibility](https://clickhouse.com/docs/products/cloud/guides/cloud-compatibility) · [Query log on Cloud replicas](https://clickhouse.com/docs/reference/system-tables/query_log)
 
 ## Neo4j schema catalogs
 

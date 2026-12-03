@@ -62,7 +62,7 @@ func databaseSettings(db Database, o Overrides, explicit bool, lookup lookupEnv)
 // nativeFixedTableCatalog identifies profiles whose fixed-table catalogs retain
 // unsupported execution selectors for validation and use native URI fields.
 func nativeFixedTableCatalog(driver string) bool {
-	return strings.EqualFold(driver, QLDriver) || strings.EqualFold(driver, RQLiteDriver) || strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || pgWireProfile(driver) != nil || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
+	return strings.EqualFold(driver, ClickHouseCloudDriver) || strings.EqualFold(driver, QLDriver) || strings.EqualFold(driver, RQLiteDriver) || strings.EqualFold(driver, CassandraDriver) || strings.EqualFold(driver, ScyllaDBDriver) || pgWireProfile(driver) != nil || strings.EqualFold(driver, FirebirdDriver) || strings.EqualFold(driver, SpannerDriver)
 }
 
 func (cfg *Config) resolve(o Overrides, explicit bool, lookup lookupEnv, use Use) error {
@@ -232,7 +232,7 @@ func (db *Database) selectNativeURIFields(priority source) {
 		return
 	}
 	pg := pgWireProfile(db.Driver)
-	recognized := isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || isScyllaDBScheme(u.Scheme) || u.Scheme == "firebird" || pg != nil && pg.acceptsScheme(u.Scheme)
+	recognized := strings.EqualFold(db.Driver, ClickHouseCloudDriver) && u.Scheme == "clickhouse" || isNeo4jScheme(u.Scheme) || isCassandraScheme(u.Scheme) || isScyllaDBScheme(u.Scheme) || u.Scheme == "firebird" || pg != nil && pg.acceptsScheme(u.Scheme)
 	if !recognized {
 		return
 	}

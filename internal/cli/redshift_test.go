@@ -113,7 +113,7 @@ func TestRedshiftPreviewShowsBothStatementsAndRestoreBinding(t *testing.T) {
 		DDL: "CREATE TABLE app.events (id INTEGER ENCODE RAW) DISTSTYLE EVEN", MetadataSQL: "COMMENT ON TABLE app.events IS 'gomigrate-marker'"}
 	step := projectRedshiftPlan(plan)
 	view := singleSchemaPlan(step.id, step.direction, step.row, step.sql)
-	view.RedshiftBinding = step.redshiftBinding
+	view.RedshiftBinding = step.review.RedshiftBinding
 	if !reflect.DeepEqual(view.Migrations[0].Statements, []string{plan.DDL, plan.MetadataSQL}) || view.Migrations[0].NoTransaction || view.RedshiftBinding.Target != target {
 		t.Fatalf("incomplete transactional preview: %+v", view)
 	}

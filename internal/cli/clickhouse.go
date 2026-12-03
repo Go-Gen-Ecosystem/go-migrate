@@ -74,8 +74,8 @@ func newInspectDDLCmd(g *globals) *cobra.Command {
 }
 
 func clickHouseOptions(db config.Database) (*chdriver.Options, error) {
-	if isClickHouseCloud(db.Driver) {
-		return nil, clickHouseCloudUnavailable()
+	if isClickHouseCloud(db.Driver) || strings.Contains(db.DSN, "gomigrate_service=") || strings.Contains(db.DSN, "gomigrate_generation=") {
+		return nil, fmt.Errorf("managed Cloud settings require the dedicated native profile: %w", migrate.ErrInvalidArgument)
 	}
 	if !strings.EqualFold(db.Driver, config.ClickHouseDriver) || !strings.HasPrefix(db.DSN, "clickhouse://") {
 		return nil, fmt.Errorf("expected a clickhouse:// connection URI: %w", migrate.ErrInvalidArgument)

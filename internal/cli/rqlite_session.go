@@ -97,7 +97,7 @@ func projectRQLitePlan(plan rqlite.Plan, marked bool) singleSchemaStep {
 		row.AutomaticRollback = &eligible
 	}
 	target := &rqliteReviewTargetJSON{rqliteBindingJSON: describeRQLiteBinding(plan.Binding), JournalEpoch: plan.JournalEpoch, JournalRevision: plan.Revision}
-	return singleSchemaStep{id: plan.ID, direction: plan.Direction, row: row, sql: plan.SQL, target: target, ownershipMode: mode, warning: warning}
+	return singleSchemaStep{id: plan.ID, direction: plan.Direction, row: row, sql: plan.SQL, review: nativeReviewMetadata{Target: target, OwnershipMode: mode, Warning: warning}}
 }
 
 func (p *printer) rqliteTarget(target *rqliteReviewTargetJSON) {

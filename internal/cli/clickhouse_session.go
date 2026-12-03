@@ -102,7 +102,7 @@ func (g *globals) validateClickHouseCatalog(ctx context.Context, cfg config.Conf
 		if cfg.Database.Cluster != "" {
 			return fmt.Errorf("ClickHouse Cloud catalogs do not support a cluster selector: %w", migrate.ErrInvalidArgument)
 		}
-		return clickhouse.ValidateCloudCatalog(os.DirFS(cfg.Migrations.Dir), cfg.Database.Name)
+		return clickhouse.ValidateCloudRunnerCatalog(os.DirFS(cfg.Migrations.Dir), cfg.Database.Name)
 	}
 	return clickhouse.ValidateCatalog(os.DirFS(cfg.Migrations.Dir), cfg.Database.Name, cfg.Database.Cluster)
 }
@@ -217,8 +217,4 @@ func (s *clickHouseSession) close() error {
 
 func isClickHouseCloud(driver string) bool {
 	return strings.EqualFold(driver, config.ClickHouseCloudDriver)
-}
-
-func clickHouseCloudUnavailable() error {
-	return fmt.Errorf("ClickHouse Cloud database sessions are unavailable; use lint for offline catalog validation: %w", migrate.ErrInvalidArgument)
 }
