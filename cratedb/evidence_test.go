@@ -16,6 +16,7 @@ import (
 	"time"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/jackc/pgx/v5"
 )
 
 const fixtureShow = `CREATE TABLE IF NOT EXISTS "App"."Events" (
@@ -171,6 +172,65 @@ func evidencePool(t *testing.T, f *evidenceFixture) *sql.DB {
 		}
 	})
 	return db
+}
+
+type cachedShowConnector struct{ f *evidenceFixture }
+
+func (c cachedShowConnector) Driver() driver.Driver { return evidenceDriver(c) }
+func (c cachedShowConnector) Connect(context.Context) (driver.Conn, error) {
+	return &cachedShowConn{evidenceConn: &evidenceConn{c.f}}, nil
+}
+
+type cachedShowConn struct{ *evidenceConn }
+
+// Match pgx stdlib's documented physical-connection accessor and pass-through
+// argument contract without creating a network connection in the default suite.
+func (*cachedShowConn) Conn() *pgx.Conn                          { return nil }
+func (*cachedShowConn) CheckNamedValue(*driver.NamedValue) error { return nil }
+func (c *cachedShowConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	fresh := len(args) == 1 && args[0].Value == pgx.QueryExecModeExec
+	if fresh {
+		if !strings.HasPrefix(query, "SHOW CREATE TABLE ") {
+			return nil, errors.New("query cache option escaped SHOW CREATE")
+		}
+		args = nil
+	}
+	rows, err := c.evidenceConn.QueryContext(ctx, query, args)
+	if err == nil && strings.HasPrefix(query, "SHOW CREATE TABLE ") && !fresh {
+		rows.(*evidenceRows).values = [][]driver.Value{{fixtureShow}}
+	}
+	return rows, err
+}
+
+func TestInspectTableRefreshesPGXShowAfterDDLOnReusedConnection(t *testing.T) {
+	f := newEvidenceFixture()
+	db := sql.OpenDB(cachedShowConnector{f})
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	before, err := InspectTable(t.Context(), db, "App", "Events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ALTER settings preserves the UUID and all other catalog metadata. A
+	// storage-keyed statement cache would silently certify the old fingerprint.
+	f.data[`SHOW CREATE TABLE "App"."Events"`][0][0] = strings.ReplaceAll(fixtureShow, "refresh_interval = -1", "refresh_interval = 1000")
+	altered, err := InspectTable(t.Context(), db, "App", "Events")
+	if err != nil || altered.StorageID != before.StorageID || altered.DefinitionFingerprint != before.DefinitionFingerprint || altered.Fingerprint == before.Fingerprint {
+		t.Fatalf("same-storage ALTER retained stale SHOW evidence: before=%+v after=%+v err=%v", before, altered, err)
+	}
+	f.data[evidenceShardsSQL][0][2] = "storage_B"
+	f.data[evidenceConstraintsSQL][1][0] = "replacement_key"
+	f.data[evidenceKeysSQL][0][0] = "replacement_key"
+	f.data[`SHOW CREATE TABLE "App"."Events"`][0][0] = strings.ReplaceAll(fixtureShow, "reviewed_key", "replacement_key")
+	recreated, err := InspectTable(t.Context(), db, "App", "Events")
+	if err != nil || recreated.StorageID != "storage_B" || recreated.PrimaryKeyConstraint != "replacement_key" || recreated.Fingerprint == before.Fingerprint {
+		t.Fatalf("recreation retained stale SHOW evidence: %+v err=%v", recreated, err)
+	}
 }
 
 func TestInspectTablePublicDefinitionAndPhysicalEvidence(t *testing.T) {

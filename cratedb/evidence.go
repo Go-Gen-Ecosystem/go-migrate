@@ -19,6 +19,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/internal/pgwirename"
 	"github.com/go-gen-ecosystem/go-migrate/internal/script"
 	"github.com/go-gen-ecosystem/go-migrate/internal/tableddl"
+	"github.com/jackc/pgx/v5"
 )
 
 // ObservationState distinguishes verified absence from an unverified outcome.
@@ -324,7 +325,11 @@ func readTableEvidence(ctx context.Context, conn *sql.Conn, o observer, schema, 
 		}
 	}
 	showQuery := `SHOW CREATE TABLE "` + schema + `"."` + name + `"`
-	show, err := readRows(ctx, conn, showQuery, nil, 1, func(rows *sql.Rows) (s string, err error) { err = rows.Scan(&s); return })
+	showArgs, err := showCreateArgs(conn)
+	if err != nil {
+		return TableEvidence{}, errors.Join(ErrEvidence, databaseError(ctx, err))
+	}
+	show, err := readRows(ctx, conn, showQuery, showArgs, 1, func(rows *sql.Rows) (s string, err error) { err = rows.Scan(&s); return })
 	if err != nil {
 		return TableEvidence{}, err
 	}
@@ -340,6 +345,25 @@ func readTableEvidence(ctx context.Context, conn *sql.Conn, o observer, schema, 
 	}
 	e.Fingerprint = fieldhash.Sum(fields...)
 	return e, nil
+}
+
+func showCreateArgs(conn *sql.Conn) ([]any, error) {
+	var pgxConnection bool
+	err := conn.Raw(func(raw any) error {
+		_, pgxConnection = raw.(interface{ Conn() *pgx.Conn })
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if pgxConnection {
+		// CrateDB can retain a prepared SHOW's old table definition after DDL,
+		// including settings changes that preserve the storage UUID. The pgx
+		// stdlib passes this per-query option through without changing the
+		// caller's pool configuration or caching of other statements.
+		return []any{pgx.QueryExecModeExec}, nil
+	}
+	return nil, nil
 }
 
 func readColumns(ctx context.Context, conn *sql.Conn, args []any) ([]Column, error) {

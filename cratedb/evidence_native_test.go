@@ -5,13 +5,78 @@ package cratedb_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/go-gen-ecosystem/go-migrate/cratedb"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
+
+func TestCrateNativeEvidenceRefreshesShowOnLongLivedReader(t *testing.T) {
+	f := newCrateNativeSchema(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	cfg := crateRunnerConfig(t, f.db)
+	cfg.DefaultQueryExecMode = pgx.QueryExecModeCacheStatement
+	t.Logf("project=go-migrate run=%s owner=%s resource=one owned pgx reader pool; termination=close pool before owned schema cleanup", t.Name(), f.owner)
+	reader := sql.OpenDB(stdlib.GetConnector(*cfg))
+	reader.SetMaxOpenConns(1)
+	reader.SetMaxIdleConns(1)
+	t.Cleanup(func() {
+		t.Log("closing owned long-lived evidence reader pool")
+		if err := reader.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	physical := func() *pgx.Conn {
+		t.Helper()
+		conn, err := reader.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var observed *pgx.Conn
+		err = conn.Raw(func(raw any) error { observed = raw.(*stdlib.Conn).Conn(); return nil })
+		closeErr := conn.Close()
+		if err != nil || closeErr != nil || observed == nil || observed.Config().DefaultQueryExecMode != pgx.QueryExecModeCacheStatement {
+			t.Fatal("cannot verify reader's original pgx statement-cache configuration")
+		}
+		return observed
+	}
+	originalConnection := physical()
+	var previous cratedb.TableEvidence
+	for _, marker := range []string{"first_reviewed_key", "second_reviewed_key", "third_reviewed_key"} {
+		create := "CREATE TABLE " + f.table(f.mixedTable) + ` (id INTEGER NOT NULL, message TEXT, CONSTRAINT "` + marker + `" PRIMARY KEY (id)) WITH (column_policy='strict', refresh_interval=-1)`
+		if _, err := f.db.ExecContext(ctx, create); err != nil {
+			t.Fatalf("create next owned installation: %v", err)
+		}
+		observed, err := cratedb.InspectTable(ctx, reader, f.name, f.mixedTable)
+		if err != nil || observed.State != cratedb.Present || observed.PrimaryKeyConstraint != marker || observed.StorageID == "" || previous.StorageID != "" && (observed.StorageID == previous.StorageID || observed.Fingerprint == previous.Fingerprint) {
+			t.Fatalf("long-lived reader retained prior installation: %+v err=%v", observed, err)
+		}
+		if _, err := f.db.ExecContext(ctx, "ALTER TABLE "+f.table(f.mixedTable)+" SET (refresh_interval=1000)"); err != nil {
+			t.Fatalf("alter owned table without replacing storage: %v", err)
+		}
+		altered, err := cratedb.InspectTable(ctx, reader, f.name, f.mixedTable)
+		if err != nil || altered.StorageID != observed.StorageID || altered.DefinitionFingerprint != observed.DefinitionFingerprint || altered.PrimaryKeyConstraint != marker || altered.Fingerprint == observed.Fingerprint {
+			t.Fatalf("long-lived reader retained prior same-storage settings: before=%+v after=%+v err=%v", observed, altered, err)
+		}
+		if physical() != originalConnection {
+			t.Fatal("evidence refresh replaced the long-lived physical pgx connection")
+		}
+		previous = altered
+		if _, err := f.db.ExecContext(ctx, "DROP TABLE "+f.table(f.mixedTable)); err != nil {
+			t.Fatalf("drop owned installation before next lifecycle: %v", err)
+		}
+		absent, err := cratedb.InspectTable(ctx, reader, f.name, f.mixedTable)
+		if err != nil || absent.State != cratedb.Absent {
+			t.Fatalf("long-lived reader did not observe dropped installation: %+v err=%v", absent, err)
+		}
+	}
+}
 
 func TestCrateNativeEvidenceDistinguishesRecreatedTable(t *testing.T) {
 	f := newCrateNativeSchema(t)
