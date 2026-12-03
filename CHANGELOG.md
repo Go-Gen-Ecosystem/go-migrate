@@ -8,6 +8,29 @@ All notable changes to go-migrate are documented here. This project adheres to
 
 ## [Unreleased]
 
+- Load SQL over HTTPS with per-file SHA-256 verification, or from a pinned
+  commit on GitHub, GitHub Enterprise Server, GitLab and Bitbucket Cloud or
+  Data Center. S3 verifies manifest and file digests. Google Cloud Storage
+  also pins object generations. Go callers can use go-bindata and pkger assets.
+- Added native migration runners for MongoDB, self-managed ClickHouse with
+  Keeper, Neo4j, Cassandra, ScyllaDB, CockroachDB, Firebird, YugabyteDB YSQL,
+  CrateDB, Spanner GoogleSQL, rqlite and QL format 1. The README specifies the
+  accepted migration statements and recovery procedure for each engine.
+  Encrypted SQLite migrations require a separate SQLCipher-linked build.
+- Redshift has an experimental runner for transactional table migrations.
+  The experimental ClickHouse Cloud runner creates one table per approved
+  plan. Production qualification for these targets and managed Spanner
+  requires conformance on the corresponding managed service.
+- Concurrent Neo4j initializers wait for the control constraint and its
+  backing index to agree before advancing. Release verification also checks
+  the compiler recorded in the packaged executable.
+
+## [1.1.1] - 2026-11-20
+
+- Reduced allocations when loading large SQL migrations.
+
+## [1.1.0] - 2026-11-19
+
 - MCP `apply` and `rollback` now require a one-use grant for the reviewed plan
   at server startup. Existing clients can still preview plans. To execute,
   start the server with `--approve-apply` or `--approve-rollback` and the
