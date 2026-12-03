@@ -117,7 +117,7 @@ func (c *catalog) planRepair(s *snapshot, t RepairTarget) (*RepairPlan, error) {
 	}
 	p := &RepairPlan{RepairTarget: t, StoredChecksum: rec.Checksum, StoredKind: string(rec.Kind)}
 	if t.Action == RepairClearFailed {
-		repairable := rec.Kind == history.KindSQL || rec.Kind == history.KindGo || rec.Kind == history.KindRepeatable
+		repairable := rec.Kind == history.KindSQL || rec.Kind == history.KindGo || rec.MigrationKind() == history.KindRepeatable
 		if t.Migration == RunCallbacksRepairKey {
 			repairable = rec.Kind == history.KindCallbacks
 		}
@@ -127,7 +127,7 @@ func (c *catalog) planRepair(s *snapshot, t RepairTarget) (*RepairPlan, error) {
 		p.State = StateFailed
 		return p, nil
 	}
-	if !rec.Success || (rec.Kind != history.KindSQL && rec.Kind != history.KindGo && rec.Kind != history.KindMarked) {
+	if kind := rec.MigrationKind(); !rec.Success || (kind != history.KindSQL && kind != history.KindGo) {
 		return nil, fmt.Errorf("migration %q is not an applied versioned migration: %w", t.Migration, ErrInvalidArgument)
 	}
 	u := c.byKey[t.Migration]
@@ -283,7 +283,7 @@ func (mt maintenance) tag(ctx context.Context, tag string) error {
 // row (by installed_rank), or nil.
 func (s *snapshot) latestApplied() *history.Record {
 	for i := len(s.records) - 1; i >= 0; i-- {
-		if r := &s.records[i]; r.Success && r.Kind != history.KindRepeatable && r.Version != RunCallbacksRepairKey {
+		if r := &s.records[i]; r.Success && r.MigrationKind() != history.KindRepeatable && r.Version != RunCallbacksRepairKey {
 			return r
 		}
 	}

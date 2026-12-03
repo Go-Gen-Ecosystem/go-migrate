@@ -34,7 +34,7 @@ func newSnapshot(rs []history.Record) *snapshot {
 			s.callbackRecovery = true
 		case !r.Success:
 			s.dirty = append(s.dirty, r.Version)
-		case r.Kind == history.KindRepeatable:
+		case r.MigrationKind() == history.KindRepeatable:
 		default:
 			if r.Kind == history.KindBaseline {
 				s.baseline = r.Version
@@ -124,7 +124,7 @@ func (p planner) inspect(s *snapshot, withStatus bool) inspection {
 		}
 		if withStatus {
 			migration := Migration{Version: r.Version, Description: r.Description, Source: r.Script,
-				Checksum: r.Checksum, Repeatable: r.Kind == history.KindRepeatable}
+				Checksum: r.Checksum, Repeatable: r.MigrationKind() == history.KindRepeatable}
 			if migration.Repeatable {
 				migration.Version = ""
 			}
@@ -181,7 +181,8 @@ func (p planner) down(s *snapshot, t DownTarget) ([]*unit, error) {
 	}
 	applied := make([]*history.Record, 0, len(s.records))
 	for i := len(s.records) - 1; i >= 0; i-- {
-		if r := &s.records[i]; r.Kind == history.KindSQL || r.Kind == history.KindGo || r.Kind == history.KindMarked {
+		r := &s.records[i]
+		if kind := r.MigrationKind(); kind == history.KindSQL || kind == history.KindGo {
 			applied = append(applied, r)
 		}
 	}
@@ -262,12 +263,9 @@ func (p planner) selectDown(s *snapshot, applied []*history.Record, t DownTarget
 // its source: the content changed, or it switched between SQL and Go.
 // Repeatables are never "drifted": a change simply makes them outdated.
 func drifted(u *unit, rec *history.Record) bool {
-	kind := rec.Kind
-	switch kind {
-	case history.KindBaseline, history.KindRepeatable:
+	kind := rec.MigrationKind()
+	if kind == history.KindBaseline || kind == history.KindRepeatable {
 		return false
-	case history.KindMarked:
-		kind = history.KindSQL
 	}
 	return rec.Checksum != u.Checksum || kind != u.kind
 }

@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-gen-ecosystem/go-migrate/internal/dialect"
@@ -30,8 +31,8 @@ const (
 	KindRepeatable Kind = "repeatable"
 	KindBaseline   Kind = "baseline"
 	KindCallbacks  Kind = "callbacks" // recovery marker, never a migration
-	// KindMarked is a migration recorded without running (precondition
-	// onFail=MARK_RAN): rolling it back only removes the row.
+	// KindMarked records a MARK_RAN outcome. A versioned rollback forgets
+	// the row; a repeatable remains eligible for checksum-based reapplication.
 	KindMarked Kind = "marked"
 )
 
@@ -58,6 +59,19 @@ type Record struct {
 	Success     bool
 	// Tag is a release label set by Store.Tag (Liquibase tags); "" if none.
 	Tag string
+}
+
+// MigrationKind recovers the source kind even when Kind records MARK_RAN.
+// The persisted key distinguishes repeatable SQL from versioned SQL in all
+// existing histories. Only SQL migrations can declare this precondition.
+func (r *Record) MigrationKind() Kind {
+	if r.Kind != KindMarked {
+		return r.Kind
+	}
+	if strings.HasPrefix(r.Version, RepeatablePrefix) {
+		return KindRepeatable
+	}
+	return KindSQL
 }
 
 const columns = "installed_rank, version, description, kind, script, checksum, installed_by, installed_on, execution_ms, success"
@@ -97,10 +111,10 @@ func New(d *dialect.Dialect, t dialect.Table) *Store {
 		complete:  "UPDATE " + q + " SET success = " + p(1) + ", execution_ms = " + p(2) + " WHERE " + textEqual("version", 3),
 		markDirty: "UPDATE " + q + " SET success = " + p(1) + " WHERE " + textEqual("version", 2),
 		reapply: "UPDATE " + q + " SET description = " + p(1) + ", script = " + p(2) + ", checksum = " + p(3) +
-			", installed_by = " + p(4) + ", installed_on = " + p(5) + ", execution_ms = " + p(6) + ", success = " + p(7) +
-			" WHERE " + textEqual("version", 8),
+			", installed_by = " + p(4) + ", installed_on = " + p(5) + ", execution_ms = " + p(6) + ", success = " + p(7) + ", kind = " + p(8) +
+			" WHERE " + textEqual("version", 9),
 		realign:      "UPDATE " + q + " SET checksum = " + p(1) + ", kind = " + p(2) + " WHERE " + textEqual("version", 3),
-		invalidate:   "UPDATE " + q + " SET checksum = '' WHERE kind = " + p(1),
+		invalidate:   "UPDATE " + q + " SET checksum = '' WHERE kind = " + p(1) + " OR (kind = " + p(2) + " AND version LIKE '" + RepeatablePrefix + "%')",
 		delete:       "DELETE FROM " + q + " WHERE " + textEqual("version", 1),
 		deleteFailed: "DELETE FROM " + q + " WHERE success = " + p(1) + " AND " + textEqual("version", 2),
 		clearTag:     clearTag,
@@ -211,7 +225,7 @@ func (s *Store) Reapply(ctx context.Context, q Querier, r Record) error {
 		r.InstalledOn = Now()
 	}
 	return s.exec(ctx, q, s.sql.reapply,
-		r.Description, r.Script, r.Checksum, r.InstalledBy, r.InstalledOn, r.ExecutionMS, s.bindSuccess(r.Success), r.Version)
+		r.Description, r.Script, r.Checksum, r.InstalledBy, r.InstalledOn, r.ExecutionMS, s.bindSuccess(r.Success), string(r.Kind), r.Version)
 }
 
 // Realign records version's current checksum and kind (used by repair to
@@ -225,7 +239,7 @@ func (s *Store) Realign(ctx context.Context, q Querier, version, checksum string
 // transaction as its own history change: whatever the rollback drops (a
 // table under a view) is then always rebuilt. It is idempotent.
 func (s *Store) InvalidateRepeatables(ctx context.Context, q Querier) error {
-	if _, err := q.ExecContext(ctx, s.sql.invalidate, string(KindRepeatable)); err != nil {
+	if _, err := q.ExecContext(ctx, s.sql.invalidate, string(KindRepeatable), string(KindMarked)); err != nil {
 		return fmt.Errorf("invalidate repeatable migrations: %w", err)
 	}
 	return nil

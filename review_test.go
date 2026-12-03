@@ -58,6 +58,110 @@ func TestMarkRanRollbackKeepsPreexistingObject(t *testing.T) {
 	}
 }
 
+func TestMarkedRepeatableRetainsIdentityAcrossRollbackAndReapply(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "fresh"
+		if legacy {
+			name = "legacy-history"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			db := openDB(t)
+			fsys := files(
+				"1_base.sql", "CREATE TABLE base (id INTEGER);",
+				"2_latest.sql", "-- +migrate Up\nCREATE TABLE latest (id INTEGER);\n-- +migrate Down\nDROP TABLE latest;",
+			)
+			const repeatable = "-- +migrate Precondition onFail=MARK_RAN expect=1 SELECT COUNT(*) FROM sqlite_master WHERE name = 'gate'\n" +
+				"DROP VIEW IF EXISTS v;\nCREATE VIEW v AS SELECT id FROM base;"
+			if legacy {
+				if _, err := newM(t, db, fsys).Up(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fsys["R__view.sql"] = &fstest.MapFile{Data: []byte(repeatable)}
+			m := newM(t, db, fsys)
+			if legacy {
+				plan, err := m.Plan(ctx, "")
+				if err != nil || len(plan) != 1 {
+					t.Fatalf("legacy fixture plan = %+v, %v", plan, err)
+				}
+				// This is the representation written before repeatable MARK_RAN
+				// identity was recovered from the R: key. It must remain readable.
+				if _, err := db.Exec("INSERT INTO gomigrate_history (installed_rank, version, description, kind, script, checksum, installed_by, installed_on, execution_ms, success) SELECT 3, 'R:view', 'view', 'marked', 'R__view.sql', ?, installed_by, installed_on, 0, 1 FROM gomigrate_history WHERE version = '2'", plan[0].Checksum); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				res, err := m.Up(ctx)
+				if err != nil || len(res.Applied) != 3 || !res.Applied[2].MarkedRan || !res.Applied[2].Repeatable {
+					t.Fatalf("initial Up = %+v, %v", res, err)
+				}
+			}
+			assertStatus := func(current string, pending int, state State) {
+				t.Helper()
+				st, err := newM(t, db, fsys).Status(ctx)
+				if err != nil || st.Current != current || st.Pending != pending || st.Dirty || len(st.Migrations) != 3 || st.Migrations[2].State != state || !st.Migrations[2].Repeatable {
+					t.Fatalf("Status = %+v, %v; want current=%q pending=%d repeatable=%s", st, err, current, pending, state)
+				}
+			}
+			assertHistory := func(wantKind string, emptyChecksum bool) {
+				t.Helper()
+				var kind, checksum string
+				var rank, count int
+				var success bool
+				if err := db.QueryRow("SELECT kind, checksum, installed_rank, success FROM gomigrate_history WHERE version = 'R:view'").Scan(&kind, &checksum, &rank, &success); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.QueryRow("SELECT COUNT(*) FROM gomigrate_history WHERE version = 'R:view'").Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if kind != wantKind || (checksum == "") != emptyChecksum || rank != 3 || !success || count != 1 {
+					t.Fatalf("persisted repeatable: kind=%q checksum=%q rank=%d success=%v count=%d", kind, checksum, rank, success, count)
+				}
+			}
+			assertStatus("2", 0, StateMarkedRan)
+			assertHistory("marked", false)
+			if err := m.Validate(ctx); err != nil {
+				t.Fatalf("Validate marked repeatable: %v", err)
+			}
+			if res, err := m.Up(ctx); err != nil || len(res.Applied) != 0 {
+				t.Fatalf("unchanged marked repeatable must be a no-op: %+v, %v", res, err)
+			}
+			plan, err := m.PlanDown(ctx, DownTarget{Steps: 1})
+			if err != nil || len(plan) != 1 || plan[0].Version != "2" || plan[0].Repeatable {
+				t.Fatalf("numeric rollback plan = %+v, %v", plan, err)
+			}
+			if res, err := m.Down(ctx, DownTarget{Steps: 1}); err != nil || len(res.Applied) != 1 || res.Applied[0].Version != "2" {
+				t.Fatalf("numeric Down = %+v, %v", res, err)
+			}
+			if tableExists(t, db, "latest") || !tableExists(t, db, "base") {
+				t.Fatal("rollback must remove only the latest numeric migration")
+			}
+			assertStatus("1", 2, StateOutdated)
+			assertHistory("marked", true)
+			if res, err := m.Up(ctx); err != nil || len(res.Applied) != 2 || !res.Applied[1].MarkedRan {
+				t.Fatalf("re-mark after numeric rollback = %+v, %v", res, err)
+			}
+			assertStatus("2", 0, StateMarkedRan)
+			assertHistory("marked", false)
+			if _, err := db.Exec("CREATE TABLE gate (id INTEGER)"); err != nil {
+				t.Fatal(err)
+			}
+			fsys["R__view.sql"] = &fstest.MapFile{Data: []byte(strings.Replace(repeatable, "SELECT id FROM base", "SELECT DISTINCT id FROM base", 1))}
+			m = newM(t, db, fsys)
+			assertStatus("2", 1, StateOutdated)
+			if res, err := m.Up(ctx); err != nil || len(res.Applied) != 1 || res.Applied[0].MarkedRan || !res.Applied[0].Repeatable {
+				t.Fatalf("reapply after precondition and checksum change = %+v, %v", res, err)
+			}
+			assertStatus("2", 0, StateApplied)
+			assertHistory("repeatable", false)
+			var rows int
+			if err := db.QueryRow("SELECT COUNT(*) FROM v").Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("repeatable SQL must have created the view: rows=%d err=%v", rows, err)
+			}
+		})
+	}
+}
+
 func TestContinuePreconditionDoesNotBreakLaterRuns(t *testing.T) {
 	ctx := context.Background()
 	db := openDB(t)
