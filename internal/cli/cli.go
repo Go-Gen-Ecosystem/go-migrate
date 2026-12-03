@@ -46,21 +46,23 @@ var errNoMigrationsDir = errors.New("migrations directory not found (run `gomigr
 
 // globals holds the persistent flags shared by every command.
 type globals struct {
-	preserveDDL     bool
-	preserveDDLSet  bool
-	configPath      string
-	source          *selectedSource
-	githubClient    *http.Client
-	gitlabClient    *http.Client
-	gcsClient       *http.Client
-	bitbucketClient *http.Client
-	s3Client        migrate.S3ObjectReader
-	overrides       config.Overrides
-	logLevel        string
-	logFormat       string
-	output          string
-	stderr          io.Writer
-	getenv          func(string) (string, bool)
+	preserveDDL              bool
+	preserveDDLSet           bool
+	rqliteMarkedOwnership    bool
+	rqliteMarkedOwnershipSet bool
+	configPath               string
+	source                   *selectedSource
+	githubClient             *http.Client
+	gitlabClient             *http.Client
+	gcsClient                *http.Client
+	bitbucketClient          *http.Client
+	s3Client                 migrate.S3ObjectReader
+	overrides                config.Overrides
+	logLevel                 string
+	logFormat                string
+	output                   string
+	stderr                   io.Writer
+	getenv                   func(string) (string, bool)
 }
 
 func (g *globals) json() bool { return strings.EqualFold(g.output, "json") }
@@ -107,12 +109,16 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	sourcePreRun := g.registerSourceFlags(root)
 	root.PersistentPreRunE = func(cmd *cobra.Command, args []string) error {
 		g.preserveDDLSet = root.PersistentFlags().Changed("preserve-ddl")
+		g.rqliteMarkedOwnershipSet = root.PersistentFlags().Changed("rqlite-marked-ownership")
 		if g.preserveDDLSet {
 			switch cmd.Name() {
 			case "up", "lint", "validate", "status", "mcp":
 			default:
 				return fmt.Errorf("--preserve-ddl selects Spanner CREATE policy and is unsupported for %s: %w", cmd.Name(), migrate.ErrInvalidArgument)
 			}
+		}
+		if g.rqliteMarkedOwnershipSet && cmd.Name() == "init" {
+			return fmt.Errorf("--rqlite-marked-ownership selects online runtime ownership; init only writes a starter config: %w", migrate.ErrInvalidArgument)
 		}
 		return sourcePreRun(cmd, args)
 	}
@@ -121,8 +127,9 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 	pf := root.PersistentFlags()
 	pf.StringVarP(&g.configPath, "config", "c", "", "config file (default "+config.DefaultPath+")")
 	pf.StringVar(&g.overrides.DSN, "dsn", "", "database DSN or URL (prefer GOMIGRATE_DSN: command lines are visible to other processes)")
-	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | yugabytedb | cratedb | rqlite (offline catalog) | redshift (offline lint) | firebird | spanner")
+	pf.StringVar(&g.overrides.Driver, "driver", "", "postgres | mysql | sqlite | sqlite3-cgo (CGO builds) | sqlserver | oracle | db2 | mongodb | clickhouse | clickhouse-cloud (offline) | neo4j | cassandra | scylladb | cockroachdb | yugabytedb | cratedb | rqlite | redshift (offline lint) | firebird | spanner")
 	pf.BoolVar(&g.preserveDDL, "preserve-ddl", false, "Spanner CREATE only: preserve original DDL without ownership marker; that installation can never automatically roll back")
+	pf.BoolVar(&g.rqliteMarkedOwnership, "rqlite-marked-ownership", false, "rqlite only: opt into marked CREATE and guarded automatic DROP; default preserves authored tables; MCP clients cannot change this startup policy")
 	pf.StringVar(&g.overrides.Cluster, "cluster", "", "self-managed ClickHouse cluster from system.clusters")
 	pf.StringVar(&g.overrides.Dir, "dir", "", "migrations directory")
 	pf.StringVar(&g.overrides.Table, "table", "", "history table (name or schema.name)")
@@ -138,7 +145,7 @@ func newRoot(version string, stdout, stderr io.Writer, getenv func(string) (stri
 		newInitCmd(g), newCreateCmd(g), newUpCmd(g), newDownCmd(g), newRedoCmd(g),
 		newStatusCmd(g), newValidateCmd(g), newRepairCmd(g), newMarkAppliedCmd(g),
 		newBaselineCmd(g), newTagCmd(g), newLintCmd(g), newMCPCmd(g, version), newBootstrapCmd(g), newInspectDDLCmd(g),
-		newNativeClaimCmd(g, false), newNativeClaimCmd(g, true), newCancelClaimCmd(g), newReceiptCmd(g),
+		newNativeClaimCmd(g, false), newNativeClaimCmd(g, true), newCancelClaimCmd(g), newReceiptCmd(g), newRQLiteTargetCmd(g),
 	)
 	return root, g
 }
@@ -173,6 +180,9 @@ func (g *globals) loadConfig(use config.Use) (config.Config, error) {
 	if err == nil && (g.preserveDDLSet || g.preserveDDL) && !isSpanner(cfg.Database.Driver) {
 		return config.Config{}, fmt.Errorf("--preserve-ddl requires the native Spanner driver: %w", migrate.ErrInvalidArgument)
 	}
+	if err == nil && (g.rqliteMarkedOwnershipSet || g.rqliteMarkedOwnership) && !strings.EqualFold(cfg.Database.Driver, config.RQLiteDriver) {
+		return config.Config{}, fmt.Errorf("--rqlite-marked-ownership requires the native rqlite driver: %w", migrate.ErrInvalidArgument)
+	}
 	return cfg, err
 }
 
@@ -196,8 +206,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 			return nil, err
 		}
 	}
-	if operation == "receipt" && !isFirebird(cfg.Database.Driver) {
-		return nil, fmt.Errorf("receipt requires a native Firebird driver: %w", migrate.ErrInvalidArgument)
+	if operation == "receipt" && !isFirebird(cfg.Database.Driver) && !strings.EqualFold(cfg.Database.Driver, config.RQLiteDriver) {
+		return nil, fmt.Errorf("receipt requires the native Firebird or rqlite driver: %w", migrate.ErrInvalidArgument)
 	}
 	switch strings.ToLower(cfg.Database.Driver) {
 	case config.MongoDBDriver:
@@ -216,6 +226,8 @@ func (g *globals) open(ctx context.Context, operation string) (*session, error) 
 		return g.openYugabyteDB(ctx, cfg, operation)
 	case config.CrateDBDriver:
 		return g.openCrateDB(ctx, cfg, operation)
+	case config.RQLiteDriver:
+		return g.openRQLite(ctx, cfg, operation)
 	case config.FirebirdDriver:
 		return g.openFirebird(ctx, cfg, operation)
 	case config.SpannerDriver:

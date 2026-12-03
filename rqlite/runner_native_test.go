@@ -74,13 +74,7 @@ func TestRunnerNativeRestoreApproval(t *testing.T) {
 		if !f.owns(client, owned, ownedSchema) {
 			return false
 		}
-		if rowInserted {
-			rows := f.sql(true, "SELECT id,owner FROM main."+name)[0].Values
-			if !reflect.DeepEqual(rows, [][]any{{float64(1), token}}) {
-				return false
-			}
-		}
-		return true
+		return !rowInserted || f.ownsRow(name, token)
 	}
 	t.Cleanup(func() {
 		if !verifyOwned() {
@@ -174,29 +168,7 @@ func TestRunnerNativeRestoreApproval(t *testing.T) {
 	if !errors.Is(err, migrate.ErrPlanChanged) || errors.Is(err, migrate.ErrCommitOutcomeUnknown) || !winnerApplied || dispatched != 1 || !sqlRollback {
 		t.Fatal("native interleaved loser must reach execute and return certain SQL rollback; winner commits once")
 	}
-	// Accept exactly one newly created application table. Existing control DDL
-	// must be byte-for-byte unchanged before adopting this cleanup whitelist.
-	appliedSchema := f.schema()
-	if len(appliedSchema) != len(controlSchema)+1 {
-		t.Fatal("unexpected post-apply schema; retained for owner inspection")
-	}
-	controls := make([][]any, 0, len(controlSchema))
-	found := false
-	for _, row := range appliedSchema {
-		if len(row) == 4 && row[0] == "table" && row[1] == name && row[2] == name {
-			definition, ok := row[3].(string)
-			if !ok || approved.Marker == "" || !strings.Contains(definition, approved.Marker) {
-				t.Fatal("applied table lacks reviewed ownership marker")
-			}
-			found = true
-		} else {
-			controls = append(controls, row)
-		}
-	}
-	if !found || !reflect.DeepEqual(controls, controlSchema) {
-		t.Fatal("applied schema changed unowned objects")
-	}
-	ownedSchema = appliedSchema
+	ownedSchema = f.createdSchema(controlSchema, name, approved.SQL)
 	f.sql(false, []any{"INSERT INTO main." + name + " (id,owner) VALUES (?,?)", 1, token})
 	rowInserted = true
 	if !verifyOwned() {
@@ -233,7 +205,7 @@ func newExclusiveRqliteFixture(t *testing.T) *exclusiveRqliteFixture {
 	}
 	dedicated := false
 	for _, arg := range os.Args[1:] {
-		if (t.Name() == "TestRunnerNativeRestoreApproval" || t.Name() == "TestTargetNativeRestoreGeneration") && arg == "-test.run=^"+t.Name()+"$" {
+		if (t.Name() == "TestRunnerNativeRestoreApproval" || t.Name() == "TestTargetNativeRestoreGeneration" || t.Name() == "TestCLINativeRestoreApproval") && arg == "-test.run=^"+t.Name()+"$" {
 			dedicated = true
 		}
 	}
@@ -339,6 +311,33 @@ func (f *exclusiveRqliteFixture) owns(client *rqlite.Client, expected rqlite.Bin
 	}
 	metadata := f.sql(true, "PRAGMA main.user_version", "PRAGMA main.application_id")
 	return metadata[0].scalar() == float64(0) && metadata[1].scalar() == float64(0)
+}
+
+func (f *exclusiveRqliteFixture) ownsRow(table, token string) bool {
+	return reflect.DeepEqual(f.sql(true, "SELECT id,owner FROM main."+table)[0].Values, [][]any{{float64(1), token}})
+}
+
+// Adopt only the single exact reviewed application definition, retaining every
+// control object's complete definition in the subsequent cleanup whitelist.
+func (f *exclusiveRqliteFixture) createdSchema(controlSchema [][]any, table, reviewedSQL string) [][]any {
+	f.t.Helper()
+	created := f.schema()
+	if len(created) != len(controlSchema)+1 {
+		f.t.Fatal("unexpected post-apply schema; retained for owner inspection")
+	}
+	stored := strings.Replace(reviewedSQL, `CREATE TABLE "main".`, "CREATE TABLE ", 1)
+	controls, found := make([][]any, 0, len(controlSchema)), false
+	for _, row := range created {
+		if len(row) == 4 && row[0] == "table" && row[1] == table && row[2] == table && row[3] == stored {
+			found = true
+		} else {
+			controls = append(controls, row)
+		}
+	}
+	if !found || !reflect.DeepEqual(controls, controlSchema) {
+		f.t.Fatal("applied object differs from reviewed SQL or control ownership changed")
+	}
+	return created
 }
 
 func (f *exclusiveRqliteFixture) schema() [][]any {

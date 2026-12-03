@@ -64,6 +64,11 @@ func newInitCmd(g *globals) *cobra.Command {
 			// Quote values so a DSN containing ':', '#' or '*' stays one YAML scalar.
 			body := fmt.Sprintf(config.Template, strconv.Quote(driver), strconv.Quote(dsn), strconv.Quote(dir))
 			switch {
+			case strings.EqualFold(driver, config.RQLiteDriver):
+				if !cmd.Flags().Changed("init-dsn") {
+					dsn = "rqlite://localhost:4001"
+				}
+				body = fmt.Sprintf("database:\n  driver: rqlite\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
 			case offlineName != "":
 				body = fmt.Sprintf("database:\n  driver: %s\nmigrations:\n  dir: %s\n", strings.ToLower(offlineName), strconv.Quote(dir))
 			case isFirebird(driver):
@@ -104,6 +109,10 @@ func newInitCmd(g *globals) *cobra.Command {
 			}
 			p := newPrinter(cmd, g)
 			p.emit(map[string]string{"config": path, "dir": dir}, func() {
+				if strings.EqualFold(driver, config.RQLiteDriver) {
+					p.printf("Created %s and %s/\nNext: configure the rqlite HTTPS endpoint (rqlite:// is a TLS alias; HTTP loopback requires driver: rqlite), GOMIGRATE_RQLITE_DEPLOYMENT_ID and an independent GOMIGRATE_RQLITE_RESTORE_GENERATION. Author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run lint, rqlite-target enroll, bootstrap, then up --sql. Default preserve disables automatic DROP; --rqlite-marked-ownership is an explicit runtime opt-in. After an uncertain write, inspect receipt --plan-id before retrying.\n", path, dir)
+					return
+				}
 				if isFirebird(driver) {
 					p.printf("Created %s and %s/\nNext: configure Firebird 5 database and credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql. Use receipt --plan-id after an uncertain commit.\n", path, dir)
 					return
@@ -307,7 +316,7 @@ func newUpCmd(g *globals) *cobra.Command {
 	var dryRun, showSQL bool
 	cmd := &cobra.Command{
 		Use:   "up",
-		Short: "Apply pending migrations (all, or up to --to)",
+		Short: "Apply pending migrations (native catalogs advance one reviewed next step)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
@@ -352,7 +361,7 @@ func newDownCmd(g *globals) *cobra.Command {
 	var all, dryRun, showSQL bool
 	cmd := &cobra.Command{
 		Use:   "down",
-		Short: "Roll back migrations (last one by default, --steps N, --to V, --to-tag T or --all)",
+		Short: "Roll back migrations (native catalogs allow one eligible reviewed step)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if n := countSet(cmd, "steps", "to", "to-tag", "all"); n > 1 {

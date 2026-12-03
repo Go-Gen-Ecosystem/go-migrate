@@ -68,6 +68,10 @@ func (p *printer) plan(s *session, dir migrate.Direction, ms []migrate.Migration
 
 func (p *printer) planData(data planJSON, dialectName string) {
 	p.emit(data, func() {
+		p.rqliteTarget(data.Target)
+		if data.Target != nil && data.OwnershipMode != "" {
+			p.printf("Ownership mode: %s\nWarning: %s\n", data.OwnershipMode, data.Warning)
+		}
 		if len(data.Migrations) == 0 && len(data.Callbacks) == 0 {
 			p.printf("Nothing to do.\n")
 			p.printf("Plan ID: %s\n", data.PlanID)
@@ -77,7 +81,7 @@ func (p *printer) planData(data planJSON, dialectName string) {
 		if profile, ok := nativeProfileFor(dialectName); ok && profile.previewLanguage != "" {
 			p.printf("Native %s %s preview:\n", profile.name, profile.previewLanguage)
 		}
-		if data.OwnershipMode != "" {
+		if data.OwnershipMode != "" && data.Target == nil {
 			p.printf("Ownership mode: %s\nWarning: %s\n", data.OwnershipMode, data.Warning)
 		}
 		p.printf("Would %s %d migration(s):\n", verb, len(data.Migrations))
@@ -87,6 +91,9 @@ func (p *printer) planData(data planJSON, dialectName string) {
 				note = "\t(conditional: preconditions decide at run time)"
 			}
 			p.printf("  %s\t%s%s\n", mj.label(), mj.Source, note)
+			if data.Target != nil && mj.AutomaticRollback != nil {
+				p.printf("    Automatic rollback eligible: %t (physical guards still apply)\n", *mj.AutomaticRollback)
+			}
 			for _, stmt := range mj.Statements {
 				p.planSQL(dialectName, stmt)
 			}

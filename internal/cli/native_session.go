@@ -75,6 +75,7 @@ var nativeProfiles = map[string]nativeProfile{
 	config.CockroachDBDriver: {name: "CockroachDB", sqlPreview: true, previewLanguage: "SQL"},
 	config.YugabyteDBDriver:  {name: "YugabyteDB", sqlPreview: true, previewLanguage: "YSQL"},
 	config.CrateDBDriver:     {name: "CrateDB", sqlPreview: true, previewLanguage: "SQL"},
+	config.RQLiteDriver:      {name: "rqlite", sqlPreview: true, previewLanguage: "SQLite SQL"},
 	config.FirebirdDriver:    {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
 }
 

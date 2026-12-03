@@ -20,14 +20,16 @@ type singleSchemaRunner[P any] interface {
 	Status(context.Context) (migrate.Status, error)
 	Validate(context.Context) error
 	Initialize(context.Context) error
-	Resume(context.Context, string) error
 }
 
 type singleSchemaStep struct {
-	id        string
-	direction migrate.Direction
-	row       migrationJSON
-	sql       string
+	id            string
+	direction     migrate.Direction
+	row           migrationJSON
+	sql           string
+	target        *rqliteReviewTargetJSON
+	ownershipMode string
+	warning       string
 }
 
 type singleSchemaSession[P any] struct {
@@ -63,7 +65,9 @@ func (s *singleSchemaSession[P]) plan(ctx context.Context, req nativeRequest) (p
 		return planJSON{}, err
 	}
 	step := s.project(plan)
-	return singleSchemaPlan(step.id, step.direction, step.row, step.sql), nil
+	out := singleSchemaPlan(step.id, step.direction, step.row, step.sql)
+	out.Target, out.OwnershipMode, out.Warning = step.target, step.ownershipMode, step.warning
+	return out, nil
 }
 
 func (s *singleSchemaSession[P]) run(ctx context.Context, req nativeRequest, id string) (runJSON, error) {
@@ -81,8 +85,15 @@ func (s *singleSchemaSession[P]) run(ctx context.Context, req nativeRequest, id 
 	if err != nil {
 		return out, err
 	}
-	if row := s.project(plan).row; row.Version != "" {
-		out.Applied = append(out.Applied, row)
+	step := s.project(plan)
+	out.Target, out.OwnershipMode, out.Warning = step.target, step.ownershipMode, step.warning
+	if step.row.Version != "" {
+		out.Applied = append(out.Applied, step.row)
+		if step.target != nil {
+			target := *step.target
+			target.JournalRevision++
+			out.Target = &target
+		}
 	}
 	return out, nil
 }
@@ -112,11 +123,17 @@ func (s *singleSchemaSession[P]) bootstrap(ctx context.Context) error {
 	return s.runner.Initialize(ctx)
 }
 
-func (s *singleSchemaSession[P]) resumeClaim(ctx context.Context, token string) error {
+func resumeSingleSchemaClaim[P any](ctx context.Context, s *singleSchemaSession[P], token string) error {
 	if err := s.ready(ctx); err != nil {
 		return err
 	}
-	return s.runner.Resume(ctx, token)
+	resumer, ok := s.runner.(interface {
+		Resume(context.Context, string) error
+	})
+	if !ok {
+		return migrate.ErrInvalidArgument
+	}
+	return resumer.Resume(ctx, token)
 }
 
 func (s *singleSchemaSession[P]) close() error {

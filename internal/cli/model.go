@@ -68,7 +68,7 @@ var cliCodes = []struct {
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrYugabyteDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
-	{config.ErrRQLiteOffline, "invalid_argument"},
+	{config.ErrRQLiteConfig, "invalid_argument"},
 	{config.ErrCrateDBConfig, "invalid_argument"},
 	{config.ErrFirebirdConfig, "invalid_argument"},
 	{config.ErrSpannerConfig, "invalid_argument"},
@@ -273,7 +273,7 @@ type migrationJSON struct {
 	// Each command is canonical Extended JSON text. Keeping it as a string
 	// preserves BSON field order across clients that use unordered JSON maps.
 	Commands []string `json:"commands,omitempty"`
-	// AutomaticRollback records eligibility from the Spanner installation
+	// AutomaticRollback records eligibility from the native installation
 	// policy and Down file. The runner checks physical evidence at rollback.
 	AutomaticRollback *bool `json:"automatic_rollback,omitempty"`
 }
@@ -294,9 +294,10 @@ type planJSON struct {
 	// or plan_id (MCP) and the run fails with plan_changed if anything differs.
 	PlanID     string          `json:"plan_id"`
 	Migrations []migrationJSON `json:"migrations"`
-	// OwnershipMode and Warning describe the rollback policy of a Spanner step.
-	OwnershipMode string `json:"ownership_mode,omitempty"`
-	Warning       string `json:"warning,omitempty"`
+	// OwnershipMode and Warning describe native installation rollback policy.
+	OwnershipMode string                  `json:"ownership_mode,omitempty"`
+	Warning       string                  `json:"warning,omitempty"`
+	Target        *rqliteReviewTargetJSON `json:"target,omitempty"`
 	// Callbacks run around the migrations, even when none is pending.
 	Callbacks []callbackJSON `json:"callbacks,omitempty"`
 }
@@ -329,8 +330,11 @@ func newPlan(m *migrate.Migrator, dir migrate.Direction, ms []migrate.Migration,
 }
 
 type runJSON struct {
-	Direction string          `json:"direction"`
-	Applied   []migrationJSON `json:"applied"`
+	Direction     string                  `json:"direction"`
+	Applied       []migrationJSON         `json:"applied"`
+	Target        *rqliteReviewTargetJSON `json:"target,omitempty"`
+	OwnershipMode string                  `json:"ownership_mode,omitempty"`
+	Warning       string                  `json:"warning,omitempty"`
 }
 
 func newRun(r *migrate.Result) runJSON {

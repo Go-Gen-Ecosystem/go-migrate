@@ -150,6 +150,9 @@ func openPool(name, dsn string) (*sql.DB, error) {
 // taken from db.Driver or inferred from the DSN (postgres://, mysql://,
 // sqlserver://, oracle://, db2://, sqlite://, file:, *.db).
 func Resolve(db Database) (string, string, error) {
+	if strings.EqualFold(strings.TrimSpace(db.Driver), RQLiteDriver) || inferDriver(db.DSN) == RQLiteDriver {
+		return "", "", ErrRQLiteConfig
+	}
 	if spannerSelected(db.Driver, db.DSN) {
 		return "", "", ErrSpannerConfig
 	}

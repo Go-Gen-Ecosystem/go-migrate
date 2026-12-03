@@ -26,9 +26,12 @@ type Plan struct {
 	Binding                                                        Binding
 	JournalEpoch                                                   string
 	Revision                                                       int64
-	event                                                          eventRecord
-	storedSQL                                                      string
-	physical                                                       []any
+	// AutomaticRollback requires a marked installation and a matching Down file.
+	// Execute checks the physical table again before applying a DROP.
+	AutomaticRollback bool
+	event             eventRecord
+	storedSQL         string
+	physical          []any
 }
 
 func hashSQL(sql string) string {
@@ -119,6 +122,7 @@ func (r *Runner) prepare(ctx context.Context, direction migrate.Direction) (Plan
 		return Plan{}, journalState{}, err
 	}
 	plan.ID, plan.event = event.PlanID, event
+	plan.AutomaticRollback = plan.Marker != "" && entry.metadata.Reversible
 	final, err := r.anchor(ctx)
 	if err != nil {
 		return Plan{}, journalState{}, err

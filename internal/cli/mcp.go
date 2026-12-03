@@ -36,7 +36,7 @@ var directiveLine = regexp.MustCompile(`(?im)^\s*--\s*\+(?:migrate|goose)\b`)
 
 const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra and ScyllaDB table CQL and native CockroachDB, YugabyteDB and Firebird table SQL.
 The redshift SQL profile supports offline lint only. On single-node CrateDB, each approved plan runs one CREATE or DROP TABLE from a local catalog. An unresolved claim blocks execution until the operator verifies the outcome. Recovery never resends the DDL.
-For rqlite, lint validates local versioned CREATE/DROP TABLE pairs offline.
+For rqlite, one approved next table CREATE or marked rollback is atomic with its journal receipt. Plans show the external deployment/restore generation, endpoint, binding and journal revisions. Lint validates local pairs offline. Enrollment, generation rotation, journal bootstrap and receipt inspection are operator-only CLI actions; no MCP tool manages targets. The operator startup --rqlite-marked-ownership opts into marked ownership; default preserve cannot automatically DROP and agents cannot change the mode. Copied identical markers do not establish physical identity. An uncertain write is never automatically retried; inspect its scoped receipt.
 Safe workflow: call status; author changes with create_migration; check them with lint;
 call plan to get the ordered SQL, canonical Cypher, CQL or Extended JSON commands and target-bound plan_id for review.
 MongoDB command files are authored manually; SQL creation, tags and lint overrides are unsupported.
@@ -67,7 +67,7 @@ func newMCPCmd(g *globals, version string) *cobra.Command {
 			"rollback require a matching one-use grant from the server operator.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if g.preserveDDLSet || g.preserveDDL {
+			if g.preserveDDLSet || g.preserveDDL || g.rqliteMarkedOwnershipSet || g.rqliteMarkedOwnership {
 				if _, err := g.loadConfig(config.ForLint); err != nil {
 					return err
 				}

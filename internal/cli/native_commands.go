@@ -15,6 +15,7 @@ import (
 func newBootstrapCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use: "bootstrap", Short: "Explicitly initialize permanent native migration control state",
+		Long: "Explicitly initialize native migration control state. For rqlite, first use rqlite-target enroll with the independently supplied deployment and restore generation; bootstrap provisions only the journal and never enrolls or rotates a target.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return g.withSession(cmd, func(ctx context.Context, s *session) error {
@@ -58,6 +59,10 @@ func runNativeCommand(ctx context.Context, p *printer, s *session, req nativeReq
 		verb = "Rolled back"
 	}
 	p.emit(data, func() {
+		p.rqliteTarget(data.Target)
+		if data.OwnershipMode != "" {
+			p.printf("Ownership mode: %s\nWarning: %s\n", data.OwnershipMode, data.Warning)
+		}
 		if len(data.Applied) == 0 {
 			p.printf("Nothing to do.\n")
 			return

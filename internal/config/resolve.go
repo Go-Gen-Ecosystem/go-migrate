@@ -157,6 +157,9 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	if pg := pgWireProfile(inferDriver(db.DSN)); pg != nil && pgWireProfile(db.Driver) != pg {
 		return pg.invalid
 	}
+	if inferDriver(db.DSN) == RQLiteDriver && db.Driver != RQLiteDriver {
+		return ErrRQLiteConfig
+	}
 	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
 		return err
 	}
@@ -207,7 +210,7 @@ func (db *Database) selectNativeURIFields(priority source) {
 
 func (db *Database) resolveCluster(flag string, lookup lookupEnv) error {
 	if db.Driver == RQLiteDriver && (flag != "" || db.Cluster != "") {
-		return ErrRQLiteOffline
+		return ErrRQLiteConfig
 	}
 	if strings.EqualFold(db.Driver, SpannerDriver) && (flag != "" || db.Cluster != "") {
 		return ErrSpannerConfig

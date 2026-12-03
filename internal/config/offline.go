@@ -11,15 +11,9 @@ import (
 // RedshiftDriver selects static SQL analysis on the local migration source.
 const RedshiftDriver = "redshift"
 
-// RQLiteDriver selects the rqlite table catalog.
-const RQLiteDriver = "rqlite"
-
 // ErrRedshiftOffline prevents the offline profile from selecting a PostgreSQL
 // pool or suggesting that migration execution is available.
 var ErrRedshiftOffline = errors.New("the Redshift profile supports offline SQL lint only; database operations are unavailable")
-
-// ErrRQLiteOffline identifies an online request for the catalog-only profile.
-var ErrRQLiteOffline = errors.New("the rqlite profile supports offline table catalog validation only")
 
 type offlineSQLProfile struct {
 	name string
@@ -28,7 +22,6 @@ type offlineSQLProfile struct {
 
 var offlineSQLProfiles = map[string]offlineSQLProfile{
 	RedshiftDriver: {name: "Redshift", err: ErrRedshiftOffline},
-	RQLiteDriver:   {name: "rqlite", err: ErrRQLiteOffline},
 }
 
 // OfflineSQLName is the display name of a lint-only SQL driver, or empty.

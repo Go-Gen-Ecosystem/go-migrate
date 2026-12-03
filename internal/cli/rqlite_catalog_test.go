@@ -40,7 +40,7 @@ func TestRQLiteCatalogOfflineThroughCLIAndMCP(t *testing.T) {
 	}
 }
 
-func TestRQLiteOfflineProfileRefusesExecutionAndScaffolding(t *testing.T) {
+func TestRQLiteRefusesIncompleteConnectionsAndUnsupportedSourceOptions(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
 		{"--driver", " RqLiTe ", "up"},
@@ -57,6 +57,6 @@ func TestRQLiteOfflineProfileRefusesExecutionAndScaffolding(t *testing.T) {
 		}
 	}
 	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
-		t.Fatal("offline refusal created files")
+		t.Fatal("refused request created files")
 	}
 }

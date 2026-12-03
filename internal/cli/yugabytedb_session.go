@@ -73,6 +73,13 @@ func describeYugabyteDBPlan(plan yugabytedb.Plan) migrationJSON {
 	return migrationJSON{Version: plan.Version, Description: plan.Description, Source: plan.Source, Checksum: plan.Checksum, NoTransaction: true}
 }
 
+func (s *yugabyteDBSession) resumeClaim(ctx context.Context, token string) error {
+	if s == nil {
+		return migrate.ErrInvalidArgument
+	}
+	return resumeSingleSchemaClaim(ctx, s.singleSchemaSession, token)
+}
+
 type yugabyteDBClaimJSON struct {
 	Token       string `json:"token"`
 	PlanID      string `json:"plan_id"`

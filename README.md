@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5, YugabyteDB YSQL and single-node CrateDB through the CLI, Go API and MCP.
+The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table migrations on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5, YugabyteDB YSQL, single-node CrateDB and rqlite through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -1156,8 +1156,7 @@ In Go, `rqlite.NewClient(endpoint, httpClient)` opens a client for a specific en
 and returns the stored definition of a table or view. A successful result with
 `Exists == false` means the name had no table or view at the time of that read.
 An error leaves the result inconclusive. An identical definition can belong to
-a replacement table. The CLI and MCP currently support offline lint only for
-rqlite.
+a replacement table.
 
 #### Binding a rqlite deployment to its restore generation
 
@@ -1175,13 +1174,45 @@ Read the restored binding and pass that exact snapshot and the new target to
 generation and reopen access. Generate a fresh random value for each restore,
 including repeated restores of the same backup. The backup contains the old
 binding, so an old executor could still match it before rotation. The deployment
-pipeline controls this maintenance interval. These operator methods are
-available in Go. Restrict direct access to the rqlite HTTP API to trusted
+pipeline controls this maintenance interval. The Go client and the CLI expose
+these operator methods. Restrict direct access to the rqlite HTTP API to trusted
 identities. Its SQL execute permission applies to the whole database.
 [rqlite permissions](https://rqlite.io/docs/guides/security/)
 
 Bindings include the configured endpoint. Rebinding a copied coordinator at
 a different endpoint is refused.
+
+The CLI reads `GOMIGRATE_RQLITE_DEPLOYMENT_ID` and
+`GOMIGRATE_RQLITE_RESTORE_GENERATION` from the operator environment. Set
+`GOMIGRATE_DRIVER=rqlite` and `GOMIGRATE_DSN` to the HTTPS endpoint. Local
+fixtures may use numeric-loopback HTTP. Optional HTTP Basic credentials belong
+in `database.user` and `database.password`. Use the same endpoint spelling
+throughout enrollment, planning and execution.
+
+```sh
+gomigrate rqlite-target enroll
+gomigrate bootstrap
+gomigrate up --sql
+gomigrate up --expect-plan "$REVIEWED_UP_PLAN_ID"
+gomigrate receipt --plan-id "$REVIEWED_UP_PLAN_ID"
+```
+
+For an MCP apply, start `gomigrate mcp --approve-apply "$REVIEWED_UP_PLAN_ID"`.
+The grant is consumed on the first matching execution attempt. After restoring a
+backup, set the externally supplied generation to its new value, then review
+and apply the rotation while writers are drained:
+
+```sh
+gomigrate rqlite-target rebind --from-generation "$BACKUP_GENERATION"
+gomigrate rqlite-target rebind --from-generation "$BACKUP_GENERATION" --expect-plan "$REVIEWED_REBIND_PLAN_ID"
+gomigrate rqlite-target inspect
+```
+
+If the rebind response is lost, inspect the new binding before retrying.
+Enrollment, rebind and journal bootstrap are operator-only commands. The CLI
+and MCP default to preserving the authored table. Pass the persistent flag
+`--rqlite-marked-ownership` before reviewing a marked installation and use it
+again for execution and any automatic rollback.
 
 #### Executing a reviewed rqlite migration in Go
 
@@ -1408,7 +1439,7 @@ Additional rules:
 |---|---|
 | `init` | write a config and `migrations/` |
 | `create NAME [--seq] [--pair]` | create a migration |
-| `receipt --plan-id ID` | look up a committed Firebird operation |
+| `receipt --plan-id ID` | look up a committed Firebird or rqlite operation |
 | `lint [--fail-on LEVEL]` | static risk analysis |
 | `up [--to V] [--dry-run \| --sql] [--expect-plan ID]` | apply pending migrations |
 | `down [--steps N \| --to V \| --to-tag T \| --all] [--dry-run \| --sql] [--expect-plan ID]` | roll back |

@@ -27,6 +27,14 @@ type Target struct {
 	RestoreGeneration string
 }
 
+// Validate checks the operator-supplied identifiers without contacting a node.
+func (t Target) Validate() error {
+	if !validTarget(t) {
+		return migrate.ErrInvalidArgument
+	}
+	return nil
+}
+
 // Binding is a reviewable snapshot. Endpoint is the client's canonical
 // scheme://authority, Instance is a random enrollment identifier, and Revision
 // starts at one. Endpoint aliases, default-port spellings and different proxies
