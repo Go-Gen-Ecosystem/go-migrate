@@ -121,14 +121,7 @@ func firebirdApplyFindings(plan firebird.Plan) []migrate.Finding {
 	if plan.Version == "" {
 		return nil
 	}
-	issues := risklint.Check(risklint.Migration{Dialect: config.FirebirdDriver, Up: []string{plan.SQL}, Versioned: true, Reversible: plan.Reversible, Lexical: script.Lexical{Firebird: true}})
-	var out []migrate.Finding
-	for _, issue := range issues {
-		if issue.Severity == risklint.Error {
-			out = append(out, migrate.Finding{Rule: issue.Rule, Severity: string(issue.Severity), Message: issue.Message, Hint: issue.Hint, Version: plan.Version, Source: plan.Source, Statement: issue.Statement, SQL: issue.SQL})
-		}
-	}
-	return out
+	return nativeBlockingFindings(risklint.Migration{Dialect: config.FirebirdDriver, Up: []string{plan.SQL}, Versioned: true, Reversible: plan.Reversible, Lexical: script.Lexical{Firebird: true}}, plan.Source, plan.Version)
 }
 
 func describeFirebirdPlan(plan firebird.Plan) migrationJSON {

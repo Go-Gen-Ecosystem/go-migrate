@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,11 +49,13 @@ type nativePGWireProfile struct {
 	driver, defaultPort string
 	invalid, connect    error
 	validSchema         func(string) bool
+	privateParameters   []string
+	validateTarget      func(nativePGWireTarget) bool
 }
 
-var cockroachProfile = nativePGWireProfile{CockroachDBDriver, "26257", ErrCockroachDBConfig, errCockroachDBConnect, pgwirename.ValidCockroachSchema}
-var yugabyteProfile = nativePGWireProfile{YugabyteDBDriver, "5433", ErrYugabyteDBConfig, errors.New("cannot connect to YugabyteDB; check the server, database, credentials and verified TLS settings"), pgwirename.ValidYugabyteSchema}
-var crateProfile = nativePGWireProfile{CrateDBDriver, "5432", ErrCrateDBConfig, errors.New("cannot connect to CrateDB; check the server, database, credentials and verified TLS settings"), pgwirename.ValidCrateDBSchema}
+var cockroachProfile = nativePGWireProfile{driver: CockroachDBDriver, defaultPort: "26257", invalid: ErrCockroachDBConfig, connect: errCockroachDBConnect, validSchema: pgwirename.ValidCockroachSchema}
+var yugabyteProfile = nativePGWireProfile{driver: YugabyteDBDriver, defaultPort: "5433", invalid: ErrYugabyteDBConfig, connect: errors.New("cannot connect to YugabyteDB; check the server, database, credentials and verified TLS settings"), validSchema: pgwirename.ValidYugabyteSchema}
+var crateProfile = nativePGWireProfile{driver: CrateDBDriver, defaultPort: "5432", invalid: ErrCrateDBConfig, connect: errors.New("cannot connect to CrateDB; check the server, database, credentials and verified TLS settings"), validSchema: pgwirename.ValidCrateDBSchema}
 
 func pgWireProfile(driver string) *nativePGWireProfile {
 	switch strings.ToLower(strings.TrimSpace(driver)) {
@@ -62,6 +65,8 @@ func pgWireProfile(driver string) *nativePGWireProfile {
 		return &yugabyteProfile
 	case CrateDBDriver:
 		return &crateProfile
+	case RedshiftDriver:
+		return &redshiftProfile
 	default:
 		return nil
 	}
@@ -76,6 +81,7 @@ type nativePGWireTarget struct {
 	host, port, database, schema string
 	user, password               string
 	tls                          url.Values
+	parameters                   url.Values
 }
 
 // OpenCockroachDB opens and pings a caller-owned pool. The URI alone selects
@@ -109,6 +115,14 @@ func (p *nativePGWireProfile) open(ctx context.Context, db Database) (*sql.DB, s
 	if err != nil {
 		return nil, "", err
 	}
+	pool, err := p.openConfig(ctx, db, cfg)
+	if err != nil {
+		return nil, "", err
+	}
+	return pool, schema, nil
+}
+
+func (p *nativePGWireProfile) openConfig(ctx context.Context, db Database, cfg *pgx.ConnConfig) (*sql.DB, error) {
 	pool := sql.OpenDB(postgresConnector{stdlib.GetConnector(*cfg)})
 	maxOpen := orInt(db.MaxOpenConns, defaultMaxOpenConns)
 	pool.SetMaxOpenConns(maxOpen)
@@ -118,14 +132,14 @@ func (p *nativePGWireProfile) open(ctx context.Context, db Database) (*sql.DB, s
 	if err := pool.PingContext(pctx); err != nil {
 		_ = pool.Close()
 		if errors.Is(err, context.Canceled) || errors.Is(pctx.Err(), context.Canceled) {
-			return nil, "", errors.Join(p.connect, context.Canceled)
+			return nil, errors.Join(p.connect, context.Canceled)
 		}
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(pctx.Err(), context.DeadlineExceeded) {
-			return nil, "", errors.Join(p.connect, context.DeadlineExceeded)
+			return nil, errors.Join(p.connect, context.DeadlineExceeded)
 		}
-		return nil, "", p.connect
+		return nil, p.connect
 	}
-	return pool, schema, nil
+	return pool, nil
 }
 
 func (p *nativePGWireProfile) config(db Database) (*pgx.ConnConfig, string, error) {
@@ -175,14 +189,21 @@ func (p *nativePGWireProfile) parseTarget(db Database) (nativePGWireTarget, erro
 		switch key {
 		case "gomigrate_schema", "sslmode", "sslrootcert", "sslcert", "sslkey":
 		default:
-			return target, p.invalid
+			if !slices.Contains(p.privateParameters, key) {
+				return target, p.invalid
+			}
 		}
 	}
 	target.schema = q.Get("gomigrate_schema")
-	if !p.validSchema(target.schema) {
+	if p.validSchema != nil && !p.validSchema(target.schema) {
 		return target, p.invalid
 	}
 	q.Del("gomigrate_schema")
+	target.parameters = make(url.Values, len(p.privateParameters))
+	for _, key := range p.privateParameters {
+		target.parameters.Set(key, q.Get(key))
+		q.Del(key)
+	}
 	target.user, target.password = db.User, db.Password
 	if u.User != nil {
 		target.user = u.User.Username()
@@ -197,6 +218,9 @@ func (p *nativePGWireProfile) parseTarget(db Database) (nativePGWireTarget, erro
 	target.tls = q
 	if err := target.validateTLS(); err != nil {
 		return target, err
+	}
+	if p.validateTarget != nil && !p.validateTarget(target) {
+		return target, p.invalid
 	}
 	return target, nil
 }

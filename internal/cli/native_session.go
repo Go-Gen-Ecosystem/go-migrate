@@ -77,6 +77,7 @@ var nativeProfiles = map[string]nativeProfile{
 	config.CrateDBDriver:     {name: "CrateDB", sqlPreview: true, previewLanguage: "SQL"},
 	config.RQLiteDriver:      {name: "rqlite", sqlPreview: true, previewLanguage: "SQLite SQL"},
 	config.FirebirdDriver:    {name: "Firebird", sqlPreview: true, previewLanguage: "SQL"},
+	config.RedshiftDriver:    {name: "Redshift", sqlPreview: true, previewLanguage: "SQL"},
 	config.QLDriver:          {name: "QL", sqlPreview: true, previewLanguage: "table SQL"},
 }
 
@@ -86,7 +87,8 @@ func nativeProfileFor(driver string) (nativeProfile, bool) {
 }
 
 func nativeCreateError(driver string) error {
-	if strings.EqualFold(driver, config.CrateDBDriver) || strings.EqualFold(driver, config.RQLiteDriver) || strings.EqualFold(driver, config.QLDriver) {
+	switch strings.ToLower(driver) {
+	case config.CrateDBDriver, config.RQLiteDriver, config.QLDriver, config.RedshiftDriver:
 		return fmt.Errorf("author a version_description.up.sql CREATE TABLE and optional matching .down.sql DROP TABLE, then run lint --driver %s: %w", strings.ToLower(driver), migrate.ErrInvalidArgument)
 	}
 	if isYugabyteDB(driver) {
@@ -172,7 +174,9 @@ func validateSingleStepRequest(name string, req nativeRequest) error {
 func singleSchemaPlan(id string, direction migrate.Direction, row migrationJSON, statement string) planJSON {
 	out := planJSON{DryRun: true, Direction: direction.String(), PlanID: id, Migrations: []migrationJSON{}}
 	if row.Version != "" {
-		row.Statements = []string{statement}
+		if len(row.Statements) == 0 {
+			row.Statements = []string{statement}
+		}
 		out.Migrations = append(out.Migrations, row)
 	}
 	return out

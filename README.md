@@ -1321,7 +1321,36 @@ Run `gomigrate lint --driver redshift --dir migrations` to review Redshift SQL o
 The profile checks top-level statements in Up migrations and migrate callbacks.
 Transaction findings use the migration's declared mode. Manual transaction flow
 in a `notransaction` script and SQL inside procedure bodies fall outside this analysis.
-Database execution, migration history and rollback on Redshift are pending.
+The development branch also has an experimental native runner for paired table
+migrations. Its managed Redshift conformance gate is required before production
+use. Broad SQL scripts can still be linted offline.
+
+Configure `--driver redshift` and a `redshift://` DSN with the database,
+verified TLS, `gomigrate_schema`, the expected `gomigrate_namespace` UUID and
+an operator-supplied `gomigrate_generation` (64 lowercase hexadecimal digits).
+Store the generation outside database backups. Use an application schema
+dedicated to the migration role. The runner requires case-sensitive database
+collation and `enable_case_sensitive_identifier` off. Run `bootstrap` once,
+review `up --sql` and execute with `up --expect-plan ID`. In Go, pass a
+verified TLS pool, the expected `redshift.Target` and the result of
+`redshift.ParseCatalog` to `redshift.NewRunner`.
+
+Each version contains one ordinary scalar `CREATE TABLE` in
+`version_description.up.sql` and an optional matching `DROP TABLE` in
+`version_description.down.sql`. The runner commits the table change,
+ownership evidence and a receipt in one transaction. After a lost commit
+response, inspect `receipt --plan-id ID`. A matching receipt proves commit.
+An absent receipt leaves the outcome unresolved.
+
+Rollback also checks for attached row-level security and masking policies
+while holding the table lock. It requires visibility into both policy views
+and refuses to drop a table with an attached policy.
+
+For a same-namespace restore, close migration admission, drain active writers
+and keep the restored endpoint isolated. Set a fresh external generation.
+Review `redshift-rebind --from-generation OLD` and repeat it with
+`--expect-plan ID` before reopening admission. Restrict edits to migration
+control tables and ownership comments to the operator role.
 
 | Statement | Finding |
 |---|---|

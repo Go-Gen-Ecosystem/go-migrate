@@ -69,6 +69,9 @@ func (p *printer) plan(s *session, dir migrate.Direction, ms []migrate.Migration
 func (p *printer) planData(data planJSON, dialectName string) {
 	p.emit(data, func() {
 		p.rqliteTarget(data.Target)
+		if b := data.RedshiftBinding; b != nil {
+			p.printf("Redshift namespace: %s | Database: %s | Schema: %s | Restore generation: %s\n", b.Target.Namespace, b.Target.Database, b.Target.Schema, b.Target.RestoreGeneration)
+		}
 		if data.Target != nil && data.OwnershipMode != "" {
 			p.printf("Ownership mode: %s\nWarning: %s\n", data.OwnershipMode, data.Warning)
 		}
@@ -91,7 +94,7 @@ func (p *printer) planData(data planJSON, dialectName string) {
 				note = "\t(conditional: preconditions decide at run time)"
 			}
 			p.printf("  %s\t%s%s\n", mj.label(), mj.Source, note)
-			if (data.Target != nil || dialectName == config.QLDriver) && mj.AutomaticRollback != nil {
+			if (data.Target != nil || dialectName == config.QLDriver || data.RedshiftBinding != nil) && mj.AutomaticRollback != nil {
 				p.printf("    Automatic rollback eligible: %t (physical guards still apply)\n", *mj.AutomaticRollback)
 			}
 			for _, stmt := range mj.Statements {

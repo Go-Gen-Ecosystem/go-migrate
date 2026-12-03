@@ -50,9 +50,6 @@ func TestCrateDBProfileAndOfflineResolution(t *testing.T) {
 			t.Fatalf("ignored cluster selector accepted/leaked: %v", err)
 		}
 	}
-	if OfflineSQLName(CrateDBDriver) != "" || OfflineSQLName(RedshiftDriver) != "Redshift" {
-		t.Fatal("CrateDB still uses the offline-only connection gate")
-	}
 }
 
 func TestCrateDBRejectsUnsafeRoutesAndGenericOpen(t *testing.T) {

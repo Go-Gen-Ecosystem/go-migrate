@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -97,10 +98,63 @@ func TestPostgresRunnerRejectsYSQLBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestPostgresRunnerRejectsRedshiftBeforeWriting(t *testing.T) {
+	for _, version := range []string{
+		"PostgreSQL 8.0.2 on x86_64-pc-linux-gnu, Redshift 1.0.123456",
+		"PostgreSQL 8.0.2 on x86_64-pc-linux-gnu, redshift 1.0.123456",
+		"PostgreSQL 8.0.2 on x86_64-pc-linux-gnu, REDSHIFT 1.0.123456",
+	} {
+		t.Run(version, func(t *testing.T) {
+			f := &postgresProbeFixture{serverVersion: version}
+			db := sql.OpenDB(f)
+			t.Cleanup(func() { _ = db.Close() })
+			m := newPostgresNoTx(t, db, "1_probe.sql", "-- +migrate Up notransaction\nSELECT 42;")
+			result, err := m.Up(t.Context())
+			if !errors.Is(err, ErrUnsupportedDialect) || len(result.Applied) != 0 || f.execCount != 0 || f.lockAttempts != 1 {
+				t.Fatalf("Redshift accepted by PostgreSQL path: error=%v writes=%d lock queries=%d", err, f.execCount, f.lockAttempts)
+			}
+		})
+	}
+	// Some Redshift endpoints do not expose the advisory function at all. Its
+	// resolution error must also stop the real generic migration composition.
+	t.Run("advisory function unavailable", func(t *testing.T) {
+		f := &postgresProbeFixture{serverVersion: "Redshift 1.0.123456", advisoryErr: errors.New("advisory function unavailable")}
+		db := sql.OpenDB(f)
+		t.Cleanup(func() { _ = db.Close() })
+		m := newPostgresNoTx(t, db, "1_probe.sql", "-- +migrate Up notransaction\nSELECT 42;")
+		result, err := m.Up(t.Context())
+		if err == nil || len(result.Applied) != 0 || f.execCount != 0 || f.lockAttempts != 1 {
+			t.Fatal("missing advisory function allowed history/DDL or added a version round-trip")
+		}
+	})
+}
+
+func TestPostgresRunnerAllowsRedshiftCompilerOrPlatformName(t *testing.T) {
+	for _, version := range []string{
+		"PostgreSQL 17.5 on x86_64-redshift-linux-gnu, compiled by gcc, 64-bit",
+		"PostgreSQL 17.5, compiled by Redshift toolchain 1.0.1234, 64-bit",
+		"PostgreSQL 17.5 compiled by Redshift 1.0.1234",
+	} {
+		t.Run(version, func(t *testing.T) {
+			f := &postgresProbeFixture{serverVersion: version, value: "0"}
+			db := sql.OpenDB(f)
+			t.Cleanup(func() { _ = db.Close() })
+			m := newPostgresNoTx(t, db, "1_probe.sql", "-- +migrate Up notransaction\nSELECT 42;")
+			result, err := m.Up(t.Context())
+			if err != nil || len(result.Applied) != 1 || !f.completed || f.lockAttempts != 1 {
+				t.Fatalf("ordinary PostgreSQL compiler/platform mention rejected: %v", err)
+			}
+		})
+	}
+}
+
 type postgresProbeFixture struct {
 	driver.Conn                     // No prepared statements or Go-managed transactions in these scripts.
 	inTx, marker, completed, ranSQL bool
 	cockroach, ysql                 bool
+	serverVersion                   string
+	advisoryErr                     error
+	lockAttempts                    int
 	execCount                       int
 	value                           string
 	cancel, cancelDuringFinalize    context.CancelFunc
@@ -116,11 +170,27 @@ func (f *postgresProbeFixture) QueryContext(_ context.Context, q string, args []
 	case q == "SELECT current_schema()":
 		value = "public"
 	case strings.Contains(q, "pg_try_advisory_lock("):
+		f.lockAttempts++
+		if f.advisoryErr != nil {
+			return nil, f.advisoryErr
+		}
 		// A compatibility server may return a successful advisory lock while its
 		// transaction contract remains incompatible. The production version
 		// predicate must remove the row before any migration write.
+		redshift := false
+		if _, tail, present := strings.Cut(q, "pg_catalog.version() !~* '"); present {
+			pattern, _, closed := strings.Cut(tail, "'")
+			matcher, err := regexp.Compile("(?i)" + pattern)
+			if err != nil || !closed {
+				return nil, errors.New("malformed server-version predicate")
+			}
+			// Evaluate the actual SQL pattern rather than duplicating its
+			// product/version rule in this server fixture.
+			redshift = matcher.MatchString(f.serverVersion)
+		}
 		if f.cockroach && strings.Contains(q, "pg_catalog.version() NOT LIKE 'CockroachDB %'") ||
-			f.ysql && strings.Contains(q, "pg_catalog.version() NOT LIKE 'PostgreSQL %-YB-%'") {
+			f.ysql && strings.Contains(q, "pg_catalog.version() NOT LIKE 'PostgreSQL %-YB-%'") ||
+			redshift {
 			return &postgresValueRow{}, nil
 		}
 		value = true

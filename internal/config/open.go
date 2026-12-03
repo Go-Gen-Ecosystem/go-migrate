@@ -180,9 +180,6 @@ func Resolve(db Database) (string, string, error) {
 			return "", "", profile.invalid
 		}
 	}
-	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
-		return "", "", err
-	}
 	d, err := resolveDialect(db)
 	if err != nil {
 		return "", "", err

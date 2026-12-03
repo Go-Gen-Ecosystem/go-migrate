@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
+	"github.com/go-gen-ecosystem/go-migrate/redshift"
 )
 
 // The runners retain engine-specific plans and physical evidence. This adapter
@@ -23,13 +24,14 @@ type singleSchemaRunner[P any] interface {
 }
 
 type singleSchemaStep struct {
-	id            string
-	direction     migrate.Direction
-	row           migrationJSON
-	sql           string
-	target        *rqliteReviewTargetJSON
-	ownershipMode string
-	warning       string
+	id              string
+	direction       migrate.Direction
+	row             migrationJSON
+	sql             string
+	target          *rqliteReviewTargetJSON
+	redshiftBinding *redshift.Binding
+	ownershipMode   string
+	warning         string
 }
 
 type singleSchemaSession[P any] struct {
@@ -67,6 +69,7 @@ func (s *singleSchemaSession[P]) plan(ctx context.Context, req nativeRequest) (p
 	step := s.project(plan)
 	out := singleSchemaPlan(step.id, step.direction, step.row, step.sql)
 	out.Target, out.OwnershipMode, out.Warning = step.target, step.ownershipMode, step.warning
+	out.RedshiftBinding = step.redshiftBinding
 	return out, nil
 }
 
@@ -87,6 +90,7 @@ func (s *singleSchemaSession[P]) run(ctx context.Context, req nativeRequest, id 
 	}
 	step := s.project(plan)
 	out.Target, out.OwnershipMode, out.Warning = step.target, step.ownershipMode, step.warning
+	out.RedshiftBinding = step.redshiftBinding
 	if step.row.Version != "" {
 		out.Applied = append(out.Applied, step.row)
 		if step.target != nil {

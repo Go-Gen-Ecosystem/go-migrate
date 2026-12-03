@@ -16,6 +16,7 @@ import (
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/cratedb"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
+	risklint "github.com/go-gen-ecosystem/go-migrate/internal/lint"
 	"github.com/go-gen-ecosystem/go-migrate/ql"
 	"github.com/go-gen-ecosystem/go-migrate/rqlite"
 )
@@ -78,7 +79,7 @@ func newLintCmd(g *globals) *cobra.Command {
 		Use:   "lint",
 		Short: "Analyze SQL risks or validate a native migration catalog offline",
 		Long: "lint analyzes every SQL migration for the configured dialect without connecting to a database.\n" +
-			"For cratedb and rqlite it validates local table catalogs offline. For redshift it analyzes SQL offline only. For firebird broad SQL risk lint remains offline; native execution uses paired table files.\n" +
+			"For cratedb and rqlite it validates local table catalogs offline. For redshift and firebird it analyzes SQL risks offline. Native execution uses paired table files.\n" +
 			"For mongodb it validates local native command catalogs only; it does not analyze command risks or execute commands.\n" +
 			"For clickhouse it validates the restricted local distributed table DDL catalog without server or completion checks.\n" +
 			"For clickhouse-cloud it validates local Cloud table DDL only; online operations are unavailable.\n" +
@@ -160,6 +161,20 @@ func (g *globals) lintMigrations(ctx context.Context, cfg config.Config) ([]migr
 }
 
 func isMongoDB(driver string) bool { return strings.EqualFold(driver, config.MongoDBDriver) }
+
+// checkApply evaluates the canonical SQL captured in the approved native plan.
+func nativeBlockingFindings(m risklint.Migration, source, version string) []migrate.Finding {
+	var findings []migrate.Finding
+	for _, issue := range risklint.Check(m) {
+		if issue.Severity == risklint.Error {
+			findings = append(findings, migrate.Finding{
+				Rule: issue.Rule, Severity: string(issue.Severity), Message: issue.Message, Hint: issue.Hint,
+				Version: version, Source: source, Statement: issue.Statement, SQL: issue.SQL,
+			})
+		}
+	}
+	return findings
+}
 
 func mongoCreateError() error {
 	return fmt.Errorf("MongoDB command creation is not supported; create native command files manually and validate them with lint --driver mongodb: %w", migrate.ErrInvalidArgument)

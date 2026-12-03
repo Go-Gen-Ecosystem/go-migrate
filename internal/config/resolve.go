@@ -105,7 +105,7 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		driver.override(inferred, dsn.source)
 	}
 	name, err := driver.expand(lookup)
-	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver, CrateDBDriver, RQLiteDriver, SQLCipherDriver, QLDriver} {
+	for _, native := range []string{CockroachDBDriver, YugabyteDBDriver, FirebirdDriver, SpannerDriver, CrateDBDriver, RedshiftDriver, RQLiteDriver, SQLCipherDriver, QLDriver} {
 		if strings.EqualFold(strings.TrimSpace(name), native) {
 			name = native
 			break
@@ -148,9 +148,6 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 		}
 		*db = offline
 		return nil
-	}
-	if err := offlineConnectionError(name, dsn.raw); err != nil {
-		return err
 	}
 	db.Driver = name
 	db.DSN, err = dsn.expand(lookup)
@@ -201,9 +198,6 @@ func (db *Database) resolve(o Overrides, explicit bool, lookup lookupEnv, use Us
 	}
 	if inferDriver(db.DSN) == RQLiteDriver && db.Driver != RQLiteDriver {
 		return ErrRQLiteConfig
-	}
-	if err := offlineConnectionError(db.Driver, db.DSN); err != nil {
-		return err
 	}
 	if spannerSelected(db.Driver, db.DSN) {
 		if o.Cluster != "" {

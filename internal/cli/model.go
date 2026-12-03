@@ -18,6 +18,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
 	"github.com/go-gen-ecosystem/go-migrate/neo4j"
 	"github.com/go-gen-ecosystem/go-migrate/ql"
+	"github.com/go-gen-ecosystem/go-migrate/redshift"
 	"github.com/go-gen-ecosystem/go-migrate/scylladb"
 	"github.com/go-gen-ecosystem/go-migrate/spanner"
 	"github.com/go-gen-ecosystem/go-migrate/sqlcipher"
@@ -69,7 +70,8 @@ var cliCodes = []struct {
 	{config.ErrScyllaDBConfig, "invalid_argument"},
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrYugabyteDBConfig, "invalid_argument"},
-	{config.ErrRedshiftOffline, "invalid_argument"},
+	{config.ErrRedshiftConfig, "invalid_argument"},
+	{redshift.ErrConfig, "invalid_argument"},
 	{config.ErrRQLiteConfig, "invalid_argument"},
 	{config.ErrCrateDBConfig, "invalid_argument"},
 	{config.ErrFirebirdConfig, "invalid_argument"},
@@ -128,6 +130,10 @@ func errorCodes(err error) []string {
 		{firebird.ErrControlState, "firebird_control_state"},
 		{firebird.ErrEvidence, "firebird_schema_unverified"},
 		{firebird.ErrCoordinatorBusy, "firebird_coordinator_busy"},
+		{redshift.ErrControlState, "redshift_control_state"},
+		{redshift.ErrWrongServer, "redshift_wrong_server"},
+		{redshift.ErrEvidence, "redshift_schema_unverified"},
+		{redshift.ErrDatabase, "redshift_database_unavailable"},
 		{spanner.ErrControlState, "spanner_control_state"},
 		{spanner.ErrTableEvidence, "spanner_schema_unverified"},
 		{spanner.ErrOperationUnverified, "spanner_operation_unverified"},
@@ -306,9 +312,10 @@ type planJSON struct {
 	PlanID     string          `json:"plan_id"`
 	Migrations []migrationJSON `json:"migrations"`
 	// OwnershipMode and Warning describe native installation rollback policy.
-	OwnershipMode string                  `json:"ownership_mode,omitempty"`
-	Warning       string                  `json:"warning,omitempty"`
-	Target        *rqliteReviewTargetJSON `json:"target,omitempty"`
+	OwnershipMode   string                  `json:"ownership_mode,omitempty"`
+	Warning         string                  `json:"warning,omitempty"`
+	Target          *rqliteReviewTargetJSON `json:"target,omitempty"`
+	RedshiftBinding *redshift.Binding       `json:"redshift_binding,omitempty"`
 	// Callbacks run around the migrations, even when none is pending.
 	Callbacks []callbackJSON `json:"callbacks,omitempty"`
 }
@@ -341,11 +348,12 @@ func newPlan(m *migrate.Migrator, dir migrate.Direction, ms []migrate.Migration,
 }
 
 type runJSON struct {
-	Direction     string                  `json:"direction"`
-	Applied       []migrationJSON         `json:"applied"`
-	Target        *rqliteReviewTargetJSON `json:"target,omitempty"`
-	OwnershipMode string                  `json:"ownership_mode,omitempty"`
-	Warning       string                  `json:"warning,omitempty"`
+	RedshiftBinding *redshift.Binding       `json:"redshift_binding,omitempty"`
+	Direction       string                  `json:"direction"`
+	Applied         []migrationJSON         `json:"applied"`
+	Target          *rqliteReviewTargetJSON `json:"target,omitempty"`
+	OwnershipMode   string                  `json:"ownership_mode,omitempty"`
+	Warning         string                  `json:"warning,omitempty"`
 }
 
 func newRun(r *migrate.Result) runJSON {

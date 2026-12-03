@@ -48,11 +48,7 @@ func newInitCmd(g *globals) *cobra.Command {
 			if err := cqlCreateError(driver); err != nil {
 				return err
 			}
-			offlineName := config.OfflineSQLName(driver)
 			pgWireDSN := pgWireStarterDSN(driver)
-			if offlineName != "" && cmd.Flags().Changed("init-dsn") {
-				return fmt.Errorf("the offline %s profile does not accept --init-dsn: %w", offlineName, migrate.ErrInvalidArgument)
-			}
 			path := g.configPath
 			if path == "" {
 				path = config.DefaultPath
@@ -81,8 +77,6 @@ func newInitCmd(g *globals) *cobra.Command {
 					dsn = "rqlite://localhost:4001"
 				}
 				body = fmt.Sprintf("database:\n  driver: rqlite\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
-			case offlineName != "":
-				body = fmt.Sprintf("database:\n  driver: %s\nmigrations:\n  dir: %s\n", strings.ToLower(offlineName), strconv.Quote(dir))
 			case isFirebird(driver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "firebird://localhost/example"
@@ -138,11 +132,11 @@ func newInitCmd(g *globals) *cobra.Command {
 					return
 				}
 				if pgWireDSN != "" {
+					if strings.EqualFold(driver, config.RedshiftDriver) {
+						p.printf("Created %s and %s/\nConfigure REDSHIFT_DSN with verified TLS, gomigrate_namespace, gomigrate_schema and gomigrate_generation. Author paired table migrations, run bootstrap and review up --sql.\n", path, dir)
+						return
+					}
 					p.printf("Created %s and %s/\nNext: configure your database, gomigrate_schema and TLS credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql.\n", path, dir)
-					return
-				}
-				if offlineName != "" {
-					p.printf("Created %s and %s/\nNext: author SQL migrations and run gomigrate lint (%s offline lint only).\n", path, dir, offlineName)
 					return
 				}
 				if isNeo4j(driver) {
@@ -165,6 +159,8 @@ func newInitCmd(g *globals) *cobra.Command {
 
 func pgWireStarterDSN(driver string) string {
 	switch strings.ToLower(driver) {
+	case config.RedshiftDriver:
+		return "${REDSHIFT_DSN}"
 	case config.CockroachDBDriver:
 		return "cockroachdb://localhost:26257/app?gomigrate_schema=public&sslmode=verify-full"
 	case config.YugabyteDBDriver:
