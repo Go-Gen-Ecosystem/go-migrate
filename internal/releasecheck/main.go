@@ -121,6 +121,17 @@ func verifySource(ctx context.Context, dir, tag, sha string) error {
 	if status != "" {
 		return fmt.Errorf("release source must be clean:\n%s", status)
 	}
+	manifest, err := command(ctx, dir, "go", "mod", "edit", "-json", "go.mod")
+	if err != nil {
+		return err
+	}
+	var module struct{ Toolchain string }
+	if err := json.Unmarshal([]byte(manifest), &module); err != nil {
+		return fmt.Errorf("read release toolchain: %w", err)
+	}
+	if module.Toolchain != runtime.Version() {
+		return fmt.Errorf("release compiler is %s, go.mod requires %s", runtime.Version(), module.Toolchain)
+	}
 	return nil
 }
 
@@ -273,6 +284,9 @@ func verifyBinary(path, sha string) error {
 	info, err := buildinfo.ReadFile(path)
 	if err != nil {
 		return err
+	}
+	if info.GoVersion != runtime.Version() {
+		return fmt.Errorf("binary compiler is %s, expected %s", info.GoVersion, runtime.Version())
 	}
 	want := map[string]string{
 		"vcs": "git", "vcs.revision": sha, "vcs.modified": "false",

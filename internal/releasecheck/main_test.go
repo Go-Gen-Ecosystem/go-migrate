@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -29,7 +30,10 @@ func TestReleaseSourceGate(t *testing.T) {
 		return out
 	}
 	git("init", "--quiet")
-	git("commit", "--quiet", "--allow-empty", "-m", "main")
+	module := filepath.Join(dir, "go.mod")
+	writeFixture(t, module, "module example.invalid/release\n\ngo 1.21\ntoolchain "+runtime.Version()+"\n")
+	git("add", "go.mod")
+	git("commit", "--quiet", "-m", "main")
 	mainSHA := git("rev-parse", "HEAD")
 	git("update-ref", "refs/remotes/origin/main", mainSHA)
 	git("tag", "-a", "v1.2.3", "-m", "release")
@@ -55,6 +59,14 @@ func TestReleaseSourceGate(t *testing.T) {
 	check("v1.2.3", offMainSHA, "refs/tags/v1.2.3^{commit} resolves")
 	git("tag", "v1.2.4")
 	check("v1.2.4", offMainSHA, "release commit must be on origin/main")
+
+	writeFixture(t, module, "module example.invalid/release\n\ngo 1.21\ntoolchain go1.21.1\n")
+	git("add", "go.mod")
+	git("commit", "--quiet", "-m", "different release compiler")
+	compilerSHA := git("rev-parse", "HEAD")
+	git("update-ref", "refs/remotes/origin/main", compilerSHA)
+	git("tag", "v1.2.5")
+	check("v1.2.5", compilerSHA, "go.mod requires go1.21.1")
 }
 
 func TestReleasePayloadGate(t *testing.T) {
