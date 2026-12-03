@@ -90,8 +90,15 @@ func crateNativeQuote(name string) string { return `"` + strings.ReplaceAll(name
 func (f crateNativeSchema) table(name string) string {
 	return crateNativeQuote(f.name) + "." + crateNativeQuote(name)
 }
-func newCrateNativeSchema(t *testing.T) crateNativeSchema {
+func newCrateNativeSchema(t *testing.T, controlTables ...string) crateNativeSchema {
 	t.Helper()
+	controlAllowed := make(map[string]bool, len(controlTables))
+	for _, name := range controlTables {
+		if name != "gomigrate_control" || controlAllowed[name] {
+			t.Fatal("unsupported or duplicate private CrateDB control table")
+		}
+		controlAllowed[name] = true
+	}
 	db := crateNativePool(t)
 	var entropy [16]byte
 	if _, err := rand.Read(entropy[:]); err != nil {
@@ -100,6 +107,9 @@ func newCrateNativeSchema(t *testing.T) crateNativeSchema {
 	owner := hex.EncodeToString(entropy[:])
 	f := crateNativeSchema{db: db, name: "Gm_Crate_" + owner, owner: owner, mixedTable: "QuotedEvents_" + owner[:8]}
 	t.Logf("project=go-migrate owner=%s run=%s resource=implicit schema %s and tables fixture_owner/events/key_roundtrip/%s; termination=verify marker, metadata and allowlist, private application table drops, owner table last, confirm schema absent", t.Name(), owner, f.name, f.mixedTable)
+	if len(controlTables) != 0 {
+		t.Logf("project=go-migrate owner=%s run=%s additional private control tables=%v", t.Name(), owner, controlTables)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	var existing int
@@ -139,6 +149,9 @@ func newCrateNativeSchema(t *testing.T) crateNativeSchema {
 			return
 		}
 		allowed := map[string]bool{"fixture_owner": true, "events": true, "key_roundtrip": true, f.mixedTable: true}
+		for name := range controlAllowed {
+			allowed[name] = true
+		}
 		var names []string
 		valid := true
 		for rows.Next() {

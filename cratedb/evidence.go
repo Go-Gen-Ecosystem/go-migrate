@@ -71,7 +71,7 @@ var ErrDatabase = errors.New("CrateDB database request failed")
 const observerSQL = `SELECT id,master_node,version(),current_database(),current_user FROM sys.cluster LIMIT 2`
 const observerNodesSQL = `SELECT id FROM sys.nodes LIMIT 2`
 const observerRoleSQL = `SELECT superuser FROM sys.users WHERE name=current_user LIMIT 2`
-const evidenceTableSQL = `SELECT table_schema,table_name,table_type,closed,column_policy,number_of_shards,clustered_by,coalesce(array_length(partitioned_by,1),0),number_of_replicas FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2 LIMIT 2`
+const evidenceTableSQL = `SELECT table_schema,table_name,table_type,closed,column_policy,number_of_shards,clustered_by,coalesce(array_length(partitioned_by,1),0),number_of_replicas,settings['translog']['durability'] FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2 LIMIT 2`
 const evidenceColumnsSQL = `SELECT CASE WHEN octet_length(column_name)<=63 THEN column_name END,
 CASE WHEN octet_length(data_type)<=64 THEN data_type END,is_nullable,ordinal_position,
 column_default IS NULL,generation_expression IS NULL,is_generated,is_identity,character_maximum_length
@@ -90,6 +90,7 @@ type tableMetadata struct {
 	schema, name, kind, policy, routing, replicas string
 	closed                                        bool
 	shards, partitions                            int
+	durability                                    sql.NullString
 }
 type constraintMetadata struct{ name, kind string }
 type keyMetadata struct {
@@ -127,6 +128,10 @@ func InspectTable(ctx context.Context, db *sql.DB, schema, name string) (TableEv
 		return TableEvidence{}, errors.Join(ErrEvidence, databaseError(ctx, err))
 	}
 	defer func() { _ = conn.Close() }()
+	return inspectTableSession(ctx, conn, schema, name)
+}
+
+func inspectTableSession(ctx context.Context, conn *sql.Conn, schema, name string) (TableEvidence, error) {
 	before, err := readObserver(ctx, conn)
 	if err != nil {
 		return TableEvidence{}, err
@@ -237,7 +242,7 @@ func readObserver(ctx context.Context, conn *sql.Conn) (observer, error) {
 func readTableEvidence(ctx context.Context, conn *sql.Conn, o observer, schema, name string) (TableEvidence, error) {
 	args := []any{schema, name}
 	tables, err := readRows(ctx, conn, evidenceTableSQL, args, 1, func(rows *sql.Rows) (t tableMetadata, err error) {
-		err = rows.Scan(&t.schema, &t.name, &t.kind, &t.closed, &t.policy, &t.shards, &t.routing, &t.partitions, &t.replicas)
+		err = rows.Scan(&t.schema, &t.name, &t.kind, &t.closed, &t.policy, &t.shards, &t.routing, &t.partitions, &t.replicas, &t.durability)
 		return
 	})
 	if err != nil {
@@ -277,12 +282,15 @@ func readTableEvidence(ctx context.Context, conn *sql.Conn, o observer, schema, 
 		return e, nil
 	}
 	t := tables[0]
+	if name == controlName && (t.shards != 1 || t.durability.String != "REQUEST") {
+		return TableEvidence{}, ErrControlState
+	}
 	if t.schema != schema || t.name != name || t.kind != "BASE TABLE" || t.closed || t.policy != "strict" || t.partitions != 0 || t.shards < 1 || t.shards > 32 || !boundedText(t.replicas, 32) || len(keys) != 1 || keys[0].position != 1 {
 		return TableEvidence{}, ErrEvidence
 	}
 	key := keys[0]
 	e.Definition = Statement{Table: name, Columns: columns, PrimaryKey: key.column, isCreate: true}
-	if !e.Definition.valid() || t.routing != key.column || !boundedText(key.constraint, 256) {
+	if !observedDefinitionValid(e.Definition) || t.routing != key.column || !boundedText(key.constraint, 256) {
 		return TableEvidence{}, ErrEvidence
 	}
 	primary, checks, notNull := 0, 0, 0

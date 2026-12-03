@@ -1106,8 +1106,24 @@ versioned pairs. Each Up file creates one table with a single-column primary
 key. An optional Down file must drop that same table. For example,
 `1_events.up.sql` can contain `CREATE TABLE events (id INTEGER PRIMARY KEY, message TEXT)`
 and `1_events.down.sql` can contain `DROP TABLE events`. The Go entry point is
-`cratedb.ParseCatalog(fsys)`. The CLI and MCP currently expose offline catalog
-validation. Online execution, history and recovery are pending.
+`cratedb.ParseCatalog(fsys)`. The CLI and MCP expose offline catalog validation.
+
+Go applications can use `cratedb.NewRunner(db, schema, catalog)` against an
+isolated single-node target. Call `Initialize` once, inspect the SQL returned
+by `Plan`, then pass its ID to `Execute` for that direction. The runner uses
+a conditional write on the control document to reserve each operation. Its
+single-shard control table requires `translog.durability=REQUEST` so the database
+flushes the claim before acknowledging it. If the
+connection breaks after dispatch, a fresh runner can use `InspectClaim` and
+`Resume` with the recorded token. Recovery verifies the physical result before
+updating history and never resends the DDL. An inconclusive result leaves the
+claim pending. Recreating a table with the same SQL changes its storage ID
+and blocks rollback of the replacement.
+
+Use a pool pinned to one deployment, ensure the observer can prove absence
+(currently a CrateDB superuser), and exclude independent schema and control-table
+writers throughout execution and recovery. An interrupted first initialization
+can leave an empty control table requiring operator inspection.
 
 In Go, `cratedb.InspectTable(ctx, db, schema, table)` observes an existing
 single-node CrateDB deployment. For an admitted ordinary table, the result

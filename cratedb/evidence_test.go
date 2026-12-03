@@ -31,13 +31,14 @@ WITH (
 )`
 
 type evidenceFixture struct {
-	mu       sync.Mutex
-	data     map[string][][]driver.Value
-	fail     map[string]error
-	rowError map[string]error
-	calls    map[string]int
-	hook     func(string, int)
-	closed   int
+	schema, table string
+	mu            sync.Mutex
+	data          map[string][][]driver.Value
+	fail          map[string]error
+	rowError      map[string]error
+	calls         map[string]int
+	hook          func(string, int)
+	closed        int
 }
 
 type visibilityFailure struct{}
@@ -47,11 +48,12 @@ func (visibilityFailure) SQLState() string { return "42501" }
 
 func newEvidenceFixture() *evidenceFixture {
 	return &evidenceFixture{
+		schema: "App", table: "Events",
 		data: map[string][][]driver.Value{
 			observerSQL:                        {{"cluster_A", "node_A", "CrateDB 6.5.0", "crate", "crate"}},
 			observerNodesSQL:                   {{"node_A"}},
 			observerRoleSQL:                    {{true}},
-			evidenceTableSQL:                   {{"App", "Events", "BASE TABLE", false, "strict", int64(1), "id", int64(0), "0-1"}},
+			evidenceTableSQL:                   {{"App", "Events", "BASE TABLE", false, "strict", int64(1), "id", int64(0), "0-1", "REQUEST"}},
 			evidenceColumnsSQL:                 {{"id", "text", "NO", int64(1), true, true, "NEVER", false, nil}, {"value", "integer", "YES", int64(2), true, true, "NEVER", false, nil}},
 			evidenceConstraintsSQL:             {{"App_Events_id_not_null", "CHECK"}, {"reviewed_key", "PRIMARY KEY"}},
 			evidenceKeysSQL:                    {{"reviewed_key", "id", int64(1)}},
@@ -104,7 +106,7 @@ func (c *evidenceConn) QueryContext(ctx context.Context, q string, args []driver
 		return nil, errors.New("unexpected query with private diagnostic password=secret")
 	}
 	if q == evidenceTableSQL || q == evidenceColumnsSQL || q == evidenceConstraintsSQL || q == evidenceKeysSQL || q == evidenceShardsSQL {
-		if len(args) != 2 || args[0].Value != "App" || args[1].Value != "Events" {
+		if len(args) != 2 || args[0].Value != f.schema || args[1].Value != f.table {
 			return nil, errors.New("target was not passed as exact bound arguments")
 		}
 	} else if len(args) != 0 {
@@ -117,7 +119,9 @@ func evidenceWidth(q string) int {
 	switch q {
 	case observerSQL:
 		return 5
-	case evidenceTableSQL, evidenceColumnsSQL:
+	case evidenceTableSQL:
+		return 10
+	case evidenceColumnsSQL:
 		return 9
 	case evidenceConstraintsSQL:
 		return 2

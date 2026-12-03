@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // @author Admilson B. F. Cossa
 
-// Package cratedb compiles local versioned CrateDB table catalogs.
-// Compilation does not execute SQL or establish online completion semantics.
+// Package cratedb compiles versioned table catalogs and coordinates reviewed
+// CREATE and DROP operations on a single-node CrateDB deployment.
 package cratedb
 
 import (
