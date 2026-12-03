@@ -139,10 +139,8 @@ func (s BitbucketSource) validate() (string, error) {
 	if s.Dir != "" && (!safeRepositoryPath(s.Dir) || hiddenRepositoryPath(s.Dir)) {
 		return "", errors.New("bitbucket source: Dir must be a safe relative directory without hidden components")
 	}
-	for _, c := range s.Token {
-		if c < '!' || c > '~' {
-			return "", errors.New("bitbucket source: Token must contain only visible ASCII characters")
-		}
+	if err := validateGitSourceToken("bitbucket source", s.Token); err != nil {
+		return "", err
 	}
 	return "https://api.bitbucket.org/2.0/repositories/" + s.Workspace + "/" + s.Repository + "/", nil
 }

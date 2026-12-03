@@ -52,6 +52,13 @@ func (g *globals) selectBitbucketSource(src migrate.BitbucketSource) {
 	}
 }
 
+func (g *globals) selectBitbucketDataCenterSource(src migrate.BitbucketDataCenterSource) {
+	g.source = &selectedSource{
+		option:         func(ctx context.Context) migrate.Option { return migrate.WithBitbucketDataCenterSource(ctx, src) },
+		annotationBase: src.Dir,
+	}
+}
+
 func selectParsedSource[T any](parse func(string) (*T, error), selectSource func(T)) func(string) error {
 	return func(spec string) error {
 		src, err := parse(spec)
@@ -74,6 +81,7 @@ func (g *globals) registerSourceFlags(root *cobra.Command) func(*cobra.Command, 
 		{name: "gcs-source", usage: "immutable Google Cloud Storage SQL source gs://BUCKET/path/to/manifest.json?generation=<positive-int64>#<64-hex-sha256>; credentials from Google ADC", selectSource: selectParsedSource(g.parseGCSSource, g.selectGCSSource)},
 		{name: "gitlab-source", usage: "immutable GitLab SQL source group[/subgroup]/project@<full-40-hex-commit>[:directory]; instance and token from GOMIGRATE_GITLAB_URL and GOMIGRATE_GITLAB_TOKEN", selectSource: selectParsedSource(g.parseGitLabSource, g.selectGitLabSource)},
 		{name: "bitbucket-source", usage: "immutable Bitbucket Cloud SQL source WORKSPACE/REPO@<full-40-hex-commit>[:directory]; OAuth bearer token from GOMIGRATE_BITBUCKET_TOKEN", selectSource: selectParsedSource(g.parseBitbucketSource, g.selectBitbucketSource)},
+		{name: "bitbucket-dc-source", usage: "immutable Bitbucket Data Center SQL source PROJECT/REPO@<full-40-hex-commit>[:directory]; requires GOMIGRATE_BITBUCKET_DC_URL; bearer token from GOMIGRATE_BITBUCKET_DC_TOKEN", selectSource: selectParsedSource(g.parseBitbucketDataCenterSource, g.selectBitbucketDataCenterSource)},
 	}
 	names := make([]string, 1, 1+len(flags))
 	names[0] = "--dir"

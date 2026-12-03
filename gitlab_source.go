@@ -80,10 +80,8 @@ func (s GitLabSource) validate() (string, error) {
 	if s.Dir != "" && (!safeRepositoryPath(s.Dir) || hiddenRepositoryPath(s.Dir) || len(s.Dir) > 1024) {
 		return "", errors.New("gitlab source: Dir must be a safe relative directory without hidden components, at most 1024 bytes")
 	}
-	for _, c := range s.Token {
-		if c < '!' || c > '~' {
-			return "", errors.New("gitlab source: Token must contain only visible ASCII characters")
-		}
+	if err := validateGitSourceToken("gitlab source", s.Token); err != nil {
+		return "", err
 	}
 	base := s.BaseURL
 	if base == "" {

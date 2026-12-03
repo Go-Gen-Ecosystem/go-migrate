@@ -271,6 +271,24 @@ reads each file from that commit. The authenticated Bitbucket API supplies the
 binding between a repository path and its contents. Git LFS files that require
 a redirect and repository links are rejected during loading.
 
+### Load a directory from Bitbucket Data Center
+
+Set `GOMIGRATE_BITBUCKET_DC_URL` to the HTTPS installation root, including
+any installation path. For a private repository, set
+`GOMIGRATE_BITBUCKET_DC_TOKEN` to a token with repository read access.
+
+```sh
+gomigrate lint --driver postgres --bitbucket-dc-source "PAY/payments@${COMMIT_SHA}:db/migrations"
+```
+
+The Go equivalent is `WithBitbucketDataCenterSource(ctx, BitbucketDataCenterSource{BaseURL: instance, Project: "PAY", Repository: "payments", Commit: sha, Dir: "db/migrations", Token: token})`.
+Use a full 40-digit commit SHA. The loader checks the Git archive's PAX
+commit identifier and reads SQL only after validating the entire archive.
+The configured server supplies the archive bytes. Git's `export-ignore`
+and `export-subst` attributes affect those bytes, and submodule contents
+are absent. Installations that omit the PAX commit identifier return an
+error. [Bitbucket archive API](https://docs.atlassian.com/bitbucket-server/rest/7.17.0/bitbucket-rest.html#:~:text=Streams%20an%20archive) · [Git archive format](https://git-scm.com/docs/git-archive)
+
 ### Load SQL embedded by Go-Bindata
 
 Pass the functions from your generated Go package and the asset directory to

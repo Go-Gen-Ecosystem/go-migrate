@@ -26,6 +26,15 @@ func validGitObjectID(s string) bool {
 	return err == nil
 }
 
+func validateGitSourceToken(origin, token string) error {
+	for _, c := range token {
+		if c < '!' || c > '~' {
+			return fmt.Errorf("%s: Token must contain only visible ASCII characters", origin)
+		}
+	}
+	return nil
+}
+
 func safeRepositoryPath(p string) bool {
 	return len(p) <= 4096 && fs.ValidPath(p) && p != "." && !strings.ContainsAny(p, "\\%?#:\x00\r\n")
 }

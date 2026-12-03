@@ -179,10 +179,8 @@ func (s GitHubSource) validate() (string, error) {
 	if s.Dir != "" && (!safeRepositoryPath(s.Dir) || hiddenRepositoryPath(s.Dir)) {
 		return "", errors.New("github source: Dir must be a safe relative directory without hidden components")
 	}
-	for _, c := range s.Token {
-		if c < '!' || c > '~' {
-			return "", errors.New("github source: Token must contain only visible ASCII characters")
-		}
+	if err := validateGitSourceToken("github source", s.Token); err != nil {
+		return "", err
 	}
 	if s.EnterpriseURL == "" {
 		return "https://api.github.com", nil
