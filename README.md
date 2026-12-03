@@ -1151,13 +1151,38 @@ creates one table with an integer or text primary key. Its optional matching
 `.down.sql` drops that table. The same validation is available through MCP
 `lint` and the Go API `rqlite.ParseCatalog(fsys)`.
 
-In Go, `rqlite.NewClient(endpoint, httpClient)` provides read-only inspection.
+In Go, `rqlite.NewClient(endpoint, httpClient)` opens a client for a specific endpoint.
 `client.InspectTable(ctx, name)` requests a strong read of `main.sqlite_schema`
 and returns the stored definition of a table or view. A successful result with
 `Exists == false` means the name had no table or view at the time of that read.
 An error leaves the result inconclusive. An identical definition can belong to
 a replacement table. The CLI and MCP currently support offline lint only for
 rqlite.
+
+#### Binding a rqlite deployment to its restore generation
+
+The operator configures a stable deployment ID and a fresh 256-bit restore
+generation (64 lowercase hex digits) outside the database backup.
+`Client.Enroll(ctx, target)` creates the initial binding.
+`Client.InspectBinding(ctx, target)` checks the configured generation against
+the database. Keep the generation across application releases. Rotate it when
+restoring the database, including a restore to the same address.
+
+Before a restore, close migration write access on every route, stop old
+executors and drain accepted writes. Keep access closed while restoring.
+Read the restored binding and pass that exact snapshot and the new target to
+`Client.Rebind`. Verify the new binding, configure the executors with the new
+generation and reopen access. Generate a fresh random value for each restore,
+including repeated restores of the same backup. The backup contains the old
+binding, so an old executor could still match it before rotation. The deployment
+pipeline controls this maintenance interval. These operator methods are
+available in Go. Restrict direct access to the rqlite HTTP API to trusted
+identities. Its SQL execute permission applies to the whole database.
+[rqlite permissions](https://rqlite.io/docs/guides/security/)
+
+Bindings include the configured endpoint. Rebinding a copied coordinator at
+a different endpoint is refused. Native rqlite migration execution and MCP
+approval binding are pending.
 
 ### Amazon Redshift
 

@@ -38,11 +38,14 @@ type TableObservation struct {
 	SQL    string
 }
 
-// Client offers only fixed read-only schema queries; callers cannot submit SQL.
-// Its strong reads do not establish a persistent target or object identity.
+// Client offers fixed schema observations and operator-managed target bindings;
+// callers cannot submit SQL. A binding is external generation evidence, not
+// proof of physical cluster identity or application migration execution.
 type Client struct {
-	queryURL string
-	http     *http.Client
+	queryURL   string
+	executeURL string
+	endpoint   string
+	http       *http.Client
 }
 
 // NewClient accepts an HTTPS authority, or HTTP on a numeric loopback address.
@@ -54,7 +57,7 @@ type Client struct {
 // verification. The caller owns any idle transport connections and cookies.
 func NewClient(endpoint string, client *http.Client) (*Client, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || strings.TrimSpace(endpoint) != endpoint || strings.Contains(endpoint, "#") || u == nil || u.Opaque != "" || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.RawPath != "" || u.Path != "" && u.Path != "/" || strings.HasSuffix(u.Host, ":") {
+	if err != nil || len(endpoint) > 2048 || strings.TrimSpace(endpoint) != endpoint || strings.Contains(endpoint, "#") || u == nil || u.Opaque != "" || u.User != nil || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.RawPath != "" || u.Path != "" && u.Path != "/" || strings.HasSuffix(u.Host, ":") {
 		return nil, invalidEndpoint()
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
@@ -75,8 +78,10 @@ func NewClient(endpoint string, client *http.Client) (*Client, error) {
 		transport.Timeout = 10 * time.Second
 	}
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	u.Host = strings.ToLower(u.Host)
 	queryURL := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/db/query", RawQuery: "level=strong"}).String()
-	return &Client{queryURL: queryURL, http: &transport}, nil
+	executeURL := (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: "/db/execute", RawQuery: "transaction"}).String()
+	return &Client{queryURL: queryURL, executeURL: executeURL, endpoint: u.Scheme + "://" + u.Host, http: &transport}, nil
 }
 
 func invalidEndpoint() error {
@@ -94,57 +99,12 @@ func (c *Client) InspectTable(ctx context.Context, name string) (TableObservatio
 	if err := ctx.Err(); err != nil {
 		return TableObservation{}, err
 	}
-	data, err := json.Marshal([][]string{{inspectTableQuery, name}})
+	results, err := c.request(ctx, [][]any{{inspectTableQuery, name}}, false)
 	if err != nil {
-		return TableObservation{}, errInspection
+		return TableObservation{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.queryURL, bytes.NewReader(data))
-	if err != nil {
-		return TableObservation{}, inspectionError(ctx, err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	res, err := c.http.Do(req)
-	if err != nil {
-		return TableObservation{}, inspectionError(ctx, err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK || res.ContentLength > maxInspectionBody {
-		return TableObservation{}, errInspection
-	}
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxInspectionBody+1))
-	if err != nil {
-		return TableObservation{}, inspectionError(ctx, err)
-	}
-	if len(body) > maxInspectionBody || !utf8.Valid(body) || !uniqueJSON(body) {
-		return TableObservation{}, errInspection
-	}
-	var response struct {
-		Results []struct {
-			Columns      []string        `json:"columns"`
-			Types        []string        `json:"types"`
-			Values       json.RawMessage `json:"values"`
-			Error        json.RawMessage `json:"error"`
-			ErrorV2      json.RawMessage `json:"error_v2"`
-			Rows         json.RawMessage `json:"rows"`
-			RowsAffected json.RawMessage `json:"rows_affected"`
-			LastInsertID json.RawMessage `json:"last_insert_id"`
-		} `json:"results"`
-		Error   json.RawMessage `json:"error"`
-		ErrorV2 json.RawMessage `json:"error_v2"`
-	}
-	if err := json.Unmarshal(body, &response); err != nil || len(response.Results) != 1 || response.Error != nil || response.ErrorV2 != nil {
-		return TableObservation{}, errInspection
-	}
-	row := response.Results[0]
-	if row.Error != nil || row.ErrorV2 != nil || row.Rows != nil || row.RowsAffected != nil || row.LastInsertID != nil || len(row.Columns) != 2 || row.Columns[0] != "type" || row.Columns[1] != "sql" || len(row.Types) != 2 || row.Types[0] != "text" || row.Types[1] != "text" {
-		return TableObservation{}, errInspection
-	}
-	if row.Values == nil {
-		return TableObservation{}, nil
-	}
-	var values [][]json.RawMessage
-	if err := json.Unmarshal(row.Values, &values); err != nil || bytes.Equal(bytes.TrimSpace(row.Values), []byte("null")) || len(values) > 1 {
+	values, err := queryValues(results[0], []string{"type", "sql"}, []string{"text", "text"})
+	if err != nil || len(values) > 1 {
 		return TableObservation{}, errInspection
 	}
 	if len(values) == 0 {

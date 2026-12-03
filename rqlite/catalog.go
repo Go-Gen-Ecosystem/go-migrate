@@ -2,8 +2,9 @@
 // @author Admilson B. F. Cossa
 
 // Package rqlite compiles a conservative SQLite main-database table catalog
-// and inspects observed schema metadata through strong read-only HTTP queries.
-// Neither operation certifies cluster identity, execution or durability.
+// and inspects schema metadata through strong HTTP queries. Its operator-managed
+// target bindings record external restore generations; they do not certify
+// physical cluster identity or execute application migrations.
 package rqlite
 
 import (
