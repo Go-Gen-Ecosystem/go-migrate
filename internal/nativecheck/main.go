@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"slices"
@@ -30,14 +31,14 @@ type testEvent struct {
 }
 
 func main() {
-	if len(os.Args) != 2 {
-		fmt.Fprintln(os.Stderr, "usage: nativecheck <sqlite|postgres|mysql|sqlserver|oracle|db2>")
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: nativecheck ENGINE | nativecheck package ./path TestName [TestName ...]")
 		os.Exit(2)
 	}
-	os.Exit(run(os.Args[1]))
+	os.Exit(run(os.Args[1:]))
 }
 
-func run(engine string) int {
+func run(args []string) int {
 	if os.Getenv("GITHUB_ACTIONS") == "true" {
 		// Treat native driver and test logs as text even if they contain workflow commands.
 		token := rand.Text()
@@ -47,7 +48,7 @@ func run(engine string) int {
 		defer func() { _, _ = fmt.Fprintf(os.Stdout, "\n::%s::\n", token) }()
 	}
 	redact := fixtureRedactor(os.Getenv)
-	if err := verify(engine, os.Stdin, os.Stdout, redact); err != nil {
+	if err := verify(args, os.Stdin, os.Stdout, redact); err != nil {
 		_, _ = fmt.Fprintln(os.Stdout, redact.Replace(err.Error()))
 		return 1
 	}
@@ -99,10 +100,43 @@ func requiredTests(engine string) []string {
 	return append(tests, extra...)
 }
 
-func verify(engine string, input io.Reader, output io.Writer, redact *strings.Replacer) error {
-	required := requiredTests(engine)
-	if required == nil {
-		return errors.New("unsupported conformance engine")
+type suite struct {
+	pkg         string
+	tests       []string
+	allowedSkip string
+}
+
+func selectSuite(args []string) (suite, error) {
+	if len(args) == 1 {
+		if tests := requiredTests(args[0]); tests != nil {
+			s := suite{pkg: conformancePackage, tests: tests}
+			if args[0] == "sqlite" {
+				s.allowedSkip = sqliteSkip
+			}
+			return s, nil
+		}
+	}
+	if len(args) < 3 || args[0] != "package" {
+		return suite{}, errors.New("unsupported conformance engine or missing required tests")
+	}
+	pkg := args[1]
+	if pkg != "." && (!strings.HasPrefix(pkg, "./") || !fs.ValidPath(pkg[2:]) || pkg == "./." || strings.Contains(pkg, "\\")) {
+		return suite{}, errors.New("expected a package inside the source module")
+	}
+	tests := []string{""} // Include the package terminal event.
+	for _, test := range args[2:] {
+		if !strings.HasPrefix(test, "Test") || !fs.ValidPath(test) || slices.Contains(tests, test) {
+			return suite{}, errors.New("invalid or repeated required Go test name")
+		}
+		tests = append(tests, test)
+	}
+	return suite{pkg: conformancePackage + strings.TrimPrefix(pkg, "."), tests: tests}, nil
+}
+
+func verify(args []string, input io.Reader, output io.Writer, redact *strings.Replacer) error {
+	s, err := selectSuite(args)
+	if err != nil {
+		return err
 	}
 
 	results := make(map[string]string)
@@ -125,17 +159,17 @@ func verify(engine string, input io.Reader, output io.Writer, redact *strings.Re
 		if event.Action == "build-fail" {
 			problems = append(problems, errors.New("conformance build failed"))
 		}
-		if event.Package != conformancePackage {
+		if event.Package != s.pkg {
 			continue
 		}
 		switch event.Action {
 		case "pass", "fail", "skip":
 			if _, duplicate := results[event.Test]; duplicate {
-				problems = append(problems, fmt.Errorf("multiple terminal events for %s", resultName(event.Test)))
+				problems = append(problems, fmt.Errorf("multiple terminal events for %s", s.resultName(event.Test)))
 			}
 			results[event.Test] = event.Action
-			if event.Action == "fail" || (event.Action == "skip" && (engine != "sqlite" || event.Test != sqliteSkip)) {
-				problems = append(problems, fmt.Errorf("%s: %s", resultName(event.Test), event.Action))
+			if event.Action == "fail" || (event.Action == "skip" && (s.allowedSkip == "" || event.Test != s.allowedSkip)) {
+				problems = append(problems, fmt.Errorf("%s: %s", s.resultName(event.Test), event.Action))
 			}
 		}
 	}
@@ -145,17 +179,17 @@ func verify(engine string, input io.Reader, output io.Writer, redact *strings.Re
 	if err := scan.Err(); err != nil {
 		problems = append(problems, fmt.Errorf("read conformance events: %w", err))
 	}
-	for _, test := range required {
+	for _, test := range s.tests {
 		if results[test] == "" {
-			problems = append(problems, fmt.Errorf("%s: missing terminal event", resultName(test)))
+			problems = append(problems, fmt.Errorf("%s: missing terminal event", s.resultName(test)))
 		}
 	}
 	return errors.Join(problems...)
 }
 
-func resultName(test string) string {
+func (s suite) resultName(test string) string {
 	if test == "" {
-		return conformancePackage
+		return s.pkg
 	}
 	return test
 }
@@ -181,6 +215,10 @@ func fixtureRedactor(getenv func(string) string) *strings.Replacer {
 		"GOMIGRATE_TEST_POSTGRES_DSN", "GOMIGRATE_TEST_MYSQL_DSN", "GOMIGRATE_TEST_SQLSERVER_DSN",
 		"GOMIGRATE_TEST_ORACLE_DSN", "GOMIGRATE_TEST_DB2_DSN", "GOMIGRATE_TEST_DB2_APP_DSN",
 		"GOMIGRATE_TEST_DB2_TLS_MISMATCH_HOST",
+		"GOMIGRATE_TEST_MONGODB", "GOMIGRATE_TEST_NEO4J_PASSWORD", "GOMIGRATE_TEST_CLICKHOUSE_PASSWORD",
+		"GOMIGRATE_TEST_FIREBIRD_DSN", "GOMIGRATE_TEST_FIREBIRD_SECOND_DSN",
+		"GOMIGRATE_TEST_COCKROACH_DSN", "GOMIGRATE_TEST_YUGABYTE_DSN", "GOMIGRATE_TEST_CRATEDB_DSN",
+		"GOMIGRATE_TEST_REDSHIFT_DSN", "GOMIGRATE_TEST_CLICKHOUSE_CLOUD_DSN", "GOMIGRATE_TEST_SPANNER_MANAGED_DSN",
 	} {
 		value := getenv(key)
 		secrets = append(secrets, value)

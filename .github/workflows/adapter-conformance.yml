@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Adapter conformance
+
+on:
+  schedule:
+    - cron: '17 5 * * 2'
+  workflow_dispatch:
+    inputs:
+      fixtures:
+        description: Fixtures to exercise at this main commit
+        type: choice
+        options: [disposable, managed, all]
+        default: disposable
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adapter-conformance-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOWORK: 'off'
+  GOMIGRATE_NATIVE_SOURCE_SHA: ${{ github.sha }}
+
+jobs:
+  disposable:
+    if: github.ref == 'refs/heads/main' && inputs.fixtures != 'managed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        engine: [mongodb, clickhouse, neo4j, cassandra, scylladb, cockroachdb, yugabytedb, cratedb, firebird, spanner-emulator, rqlite, sqlcipher, ql]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+      - name: Install Firebird runtime libraries
+        if: matrix.engine == 'firebird'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libatomic1 libtomcrypt1 libtommath1 libicu74 libncurses6
+      - name: Install SQLCipher SDK build dependencies
+        if: matrix.engine == 'sqlcipher'
+        run: |
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends build-essential tcl-dev libssl-dev pkg-config
+      - name: Exercise the native adapter and its CLI
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          bash .github/scripts/adapter-conformance.sh "$ENGINE"
+          printf 'Passed **%s** on disposable fixtures at %s.\n' "$ENGINE" "$GOMIGRATE_NATIVE_SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  managed:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.fixtures != 'disposable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: redshift
+            package: ./redshift
+            test: TestManagedRedshiftConformance
+          - engine: clickhouse-cloud
+            package: ./clickhouse
+            test: TestManagedClickHouseCloudConformance
+    environment: native-conformance-${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+      - name: Exercise the dedicated managed fixture
+        env:
+          TEST_PACKAGE: ${{ matrix.package }}
+          TEST_NAME: ${{ matrix.test }}
+          GOMIGRATE_TEST_REDSHIFT_DSN: ${{ secrets.GOMIGRATE_TEST_REDSHIFT_DSN }}
+          GOMIGRATE_TEST_REDSHIFT_DISPOSABLE: ${{ vars.GOMIGRATE_TEST_REDSHIFT_DISPOSABLE }}
+          GOMIGRATE_TEST_CLICKHOUSE_CLOUD_DSN: ${{ secrets.GOMIGRATE_TEST_CLICKHOUSE_CLOUD_DSN }}
+          GOMIGRATE_TEST_CLICKHOUSE_CLOUD_DISPOSABLE: ${{ vars.GOMIGRATE_TEST_CLICKHOUSE_CLOUD_DISPOSABLE }}
+          GOMIGRATE_TEST_CLICKHOUSE_CLOUD_FENCED: ${{ vars.GOMIGRATE_TEST_CLICKHOUSE_CLOUD_FENCED }}
+        run: bash .github/scripts/managed-adapter-conformance.sh
+
+  spanner:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.fixtures != 'disposable'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: native-conformance-spanner
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c
+        with:
+          go-version-file: go.mod
+      - name: Obtain the dedicated fixture identity
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.GOMIGRATE_SPANNER_WIF_PROVIDER }}
+          service_account: ${{ vars.GOMIGRATE_SPANNER_SERVICE_ACCOUNT }}
+      - name: Exercise recovery on managed GoogleSQL
+        env:
+          TEST_PACKAGE: ./spanner
+          TEST_NAME: TestManagedSpannerConformance
+          GOMIGRATE_TEST_SPANNER_MANAGED_DSN: ${{ secrets.GOMIGRATE_TEST_SPANNER_MANAGED_DSN }}
+          GOMIGRATE_TEST_SPANNER_MANAGED_DISPOSABLE: ${{ vars.GOMIGRATE_TEST_SPANNER_MANAGED_DISPOSABLE }}
+          GOMIGRATE_TEST_SPANNER_MANAGED_FENCED: ${{ vars.GOMIGRATE_TEST_SPANNER_MANAGED_FENCED }}
+        run: bash .github/scripts/managed-adapter-conformance.sh

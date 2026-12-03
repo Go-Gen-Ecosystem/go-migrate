@@ -19,7 +19,7 @@ func TestVerifyComplete(t *testing.T) {
 	for _, engine := range []string{"sqlite", "postgres", "mysql", "sqlserver", "oracle", "db2"} {
 		t.Run(engine, func(t *testing.T) {
 			stream := eventStream(t, engine, nil)
-			if err := verify(engine, stream, io.Discard, strings.NewReplacer()); err != nil {
+			if err := verify([]string{engine}, stream, io.Discard, strings.NewReplacer()); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -66,7 +66,7 @@ func TestVerifyIncomplete(t *testing.T) {
 				}
 				return []testEvent{event}
 			})
-			if err := verify(tc.engine, stream, io.Discard, strings.NewReplacer()); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := verify([]string{tc.engine}, stream, io.Discard, strings.NewReplacer()); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("verify = %v, want %q", err, tc.want)
 			}
 		})
@@ -93,7 +93,7 @@ func TestVerifyRedactsFixtureOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	input := io.MultiReader(strings.NewReader(stream.String()), eventStream(t, "db2", nil))
-	err := verify("db2", input, &output, redact)
+	err := verify([]string{"db2"}, input, &output, redact)
 	if err == nil || err.Error() != "conformance build failed" {
 		t.Errorf("verify = %v, want build failure", err)
 	}
@@ -104,7 +104,7 @@ func TestVerifyRedactsFixtureOutput(t *testing.T) {
 }
 
 func TestVerifyRejectsUnsupportedEngine(t *testing.T) {
-	if err := verify("postgresql", eventStream(t, "postgres", nil), io.Discard, strings.NewReplacer()); err == nil {
+	if err := verify([]string{"postgresql"}, eventStream(t, "postgres", nil), io.Discard, strings.NewReplacer()); err == nil {
 		t.Error("accepted unsupported engine")
 	}
 }
