@@ -92,7 +92,7 @@ func (m *Migrator) PlanID(dir Direction, plan []Migration) string {
 	units := make([]*unit, 0, len(plan))
 	for _, mig := range plan {
 		if u, ok := m.cat.byKey[historyKey(mig)]; ok {
-			units = append(units, u)
+			units = append(units, u.rollbackStep(dir == Down && mig.HistoryOnly))
 		} else {
 			units = append(units, &unit{Migration: mig, key: historyKey(mig)})
 		}

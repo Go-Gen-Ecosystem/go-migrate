@@ -91,7 +91,10 @@ func (p *printer) planData(data planJSON, dialectName string) {
 		p.printf("Would %s %d migration(s):\n", verb, len(data.Migrations))
 		for _, mj := range data.Migrations {
 			note := ""
-			if mj.Conditional {
+			switch {
+			case mj.HistoryOnly:
+				note = "\t(remove history row only)"
+			case mj.Conditional:
 				note = "\t(conditional: preconditions decide at run time)"
 			}
 			p.printf("  %s\t%s%s\n", mj.label(), mj.Source, note)

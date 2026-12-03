@@ -4,15 +4,111 @@
 package cli
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 )
+
+func TestMarkedRanRollbackPreviewMatchesExecution(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		name := "executed"
+		if marked {
+			name = "marked_ran"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.Mkdir("migrations", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, "migrations/1_legacy.sql", "-- +migrate Precondition onFail=MARK_RAN expect=0 SELECT COUNT(*) FROM sqlite_master WHERE name = 'legacy'\n"+
+				"-- +migrate Up\nCREATE TABLE legacy (id INTEGER);\n-- +migrate Down\nDROP TABLE legacy;")
+			db, err := sql.Open("sqlite", "app.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			if marked {
+				if _, err := db.Exec("CREATE TABLE legacy (id INTEGER); INSERT INTO legacy VALUES (42)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := map[string]string{"GOMIGRATE_DRIVER": "sqlite", "GOMIGRATE_DSN": "app.db"}
+			out, code := runCLI(t, env, "-o", "json", "up")
+			var applied struct {
+				Applied []struct {
+					MarkedRan bool `json:"marked_ran"`
+				} `json:"applied"`
+			}
+			if err := json.Unmarshal(decode(t, out).Data, &applied); code != ExitOK || err != nil || len(applied.Applied) != 1 || applied.Applied[0].MarkedRan != marked {
+				t.Fatalf("up = %d %s (%v)", code, out, err)
+			}
+			out, code = runCLI(t, env, "-o", "json", "down", "--sql")
+			var plan struct {
+				DryRun     bool                         `json:"dry_run"`
+				Direction  string                       `json:"direction"`
+				PlanID     string                       `json:"plan_id"`
+				Migrations []map[string]json.RawMessage `json:"migrations"`
+			}
+			if err := json.Unmarshal(decode(t, out).Data, &plan); code != ExitOK || err != nil || !plan.DryRun || plan.Direction != "down" || plan.PlanID == "" || len(plan.Migrations) != 1 {
+				t.Fatalf("down --sql = %d %s (%v)", code, out, err)
+			}
+			migration := plan.Migrations[0]
+			if string(migration["version"]) != `"1"` {
+				t.Fatalf("previewed migration = %s", out)
+			}
+			if marked {
+				if string(migration["history_only"]) != "true" || migration["statements"] != nil {
+					t.Fatalf("marked rollback must only forget history, without statements: %s", out)
+				}
+			} else {
+				var statements []string
+				if err := json.Unmarshal(migration["statements"], &statements); err != nil || !slices.Equal(statements, []string{"DROP TABLE legacy"}) || string(migration["history_only"]) == "true" {
+					t.Fatalf("executed rollback must retain Down SQL: %s (%v)", out, err)
+				}
+			}
+			out, code = runCLI(t, env, "down", "--sql")
+			if code != ExitOK {
+				t.Fatalf("human down --sql = %d %s", code, out)
+			}
+			mustContain(t, out, plan.PlanID, "Would roll back 1 migration(s)")
+			if marked {
+				if strings.Contains(out, "DROP TABLE legacy") {
+					t.Fatalf("marked human preview advertised destructive SQL: %s", out)
+				}
+				mustContain(t, out, "(remove history row only)")
+			} else {
+				mustContain(t, out, "DROP TABLE legacy;")
+			}
+			assertCount := func(query string, want int) {
+				t.Helper()
+				var got int
+				if err := db.QueryRow(query).Scan(&got); err != nil || got != want {
+					t.Fatalf("%s = %d, want %d (%v)", query, got, want, err)
+				}
+			}
+			// Both previews leave the table and its migration history untouched.
+			assertCount("SELECT COUNT(*) FROM sqlite_master WHERE name = 'legacy'", 1)
+			assertCount("SELECT COUNT(*) FROM gomigrate_history WHERE version = '1'", 1)
+			out, code = runCLI(t, env, "-o", "json", "down", "--expect-plan", plan.PlanID)
+			if e := decode(t, out); code != ExitOK || !e.OK {
+				t.Fatalf("execute reviewed rollback = %d %s", code, out)
+			}
+			assertCount("SELECT COUNT(*) FROM gomigrate_history WHERE version = '1'", 0)
+			if marked {
+				assertCount("SELECT COUNT(*) FROM legacy WHERE id = 42", 1)
+			} else {
+				assertCount("SELECT COUNT(*) FROM sqlite_master WHERE name = 'legacy'", 0)
+			}
+		})
+	}
+}
 
 type testEnvelope struct {
 	OK      bool            `json:"ok"`

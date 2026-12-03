@@ -233,7 +233,9 @@ func (r runner) redo(ctx context.Context, res *Result) error {
 	if s, err = r.snapshot(ctx); err != nil {
 		return err
 	}
-	// Re-apply through execute so preconditions are evaluated again.
+	// Redo selects exactly one migration. Its Up uses the catalog definition
+	// and reevaluates preconditions independently of the preceding rollback.
+	plan[0] = r.a.cat.byKey[plan[0].key]
 	if err := r.execute(ctx, plan, Up, s, res); err != nil {
 		return err
 	}
@@ -271,7 +273,7 @@ func (r runner) logComplete(res *Result) {
 // migration never created anything.
 func (r runner) bypass(ctx context.Context, u *unit, dir Direction, s *snapshot, res *Result) (bool, error) {
 	if dir == Down {
-		if rec := s.byKey[u.key]; rec != nil && rec.Kind == history.KindMarked {
+		if u.HistoryOnly {
 			res.Applied = append(res.Applied, Applied{Migration: u.Migration, MarkedRan: true})
 			return true, r.a.forget(ctx, u)
 		}

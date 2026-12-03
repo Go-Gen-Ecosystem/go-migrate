@@ -68,6 +68,9 @@ type Migration struct {
 	// Conditional is set when the migration has preconditions: a run may
 	// skip it or record it without executing its SQL.
 	Conditional bool
+	// HistoryOnly is set on a rollback step that forgets a MARK_RAN history
+	// row and leaves the database objects it adopted in place.
+	HistoryOnly bool
 }
 
 // Callback is an SQL callback file and the statements it runs, after

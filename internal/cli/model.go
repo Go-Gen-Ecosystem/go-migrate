@@ -284,6 +284,7 @@ type migrationJSON struct {
 	ExecutionMS *int64     `json:"execution_ms,omitempty"`
 	DurationMS  *int64     `json:"duration_ms,omitempty"`
 	MarkedRan   bool       `json:"marked_ran,omitempty"`
+	HistoryOnly bool       `json:"history_only,omitempty"`
 	// Conditional is set when preconditions decide at run time whether the
 	// migration executes, is recorded without running, or is skipped.
 	Conditional bool `json:"conditional,omitempty"`
@@ -301,7 +302,7 @@ type migrationJSON struct {
 
 func describe(m migrate.Migration) migrationJSON {
 	return migrationJSON{Version: m.Version, Description: m.Description, Repeatable: m.Repeatable, Source: m.Source,
-		NoTransaction: m.NoTx, Conditional: m.Conditional}
+		NoTransaction: m.NoTx, Conditional: m.Conditional && !m.HistoryOnly, HistoryOnly: m.HistoryOnly}
 }
 
 func (m migrationJSON) label() string {

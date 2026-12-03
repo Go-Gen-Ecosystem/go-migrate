@@ -34,6 +34,16 @@ type unit struct {
 	lintIgnore []string
 }
 
+// rollbackStep projects the history disposition without changing the shared catalog.
+func (u *unit) rollbackStep(historyOnly bool) *unit {
+	if !historyOnly {
+		return u
+	}
+	step := *u
+	step.HistoryOnly = true
+	return &step
+}
+
 // exec runs the unit's SQL statements (or Go func) for dir on ex. before, if
 // set, runs ahead of every statement (lock fencing for non-transactional runs).
 func (u *unit) exec(ctx context.Context, ex Executor, dir Direction, before func(context.Context) error) error {
@@ -119,7 +129,7 @@ func (c *catalog) lookupVersion(v string) (string, error) {
 
 // statements returns a copy of the SQL mig runs in dir (nil if unknown or Go).
 func (c *catalog) statements(mig Migration, dir Direction) []string {
-	if !dir.valid() {
+	if !dir.valid() || (dir == Down && mig.HistoryOnly) {
 		return nil
 	}
 	if u, ok := c.byKey[historyKey(mig)]; ok {
@@ -151,6 +161,9 @@ func (c *catalog) planID(dir Direction, plan []*unit) string {
 		// Transaction mode and preconditions are directives, outside the
 		// SQL checksum, but they change what a run does.
 		write(u.key, u.Checksum, strconv.FormatBool(u.NoTx))
+		if dir == Down && u.HistoryOnly {
+			write("forget MARK_RAN history")
+		}
 		for _, p := range u.pre {
 			write(string(p.onFail), p.expect, p.sql)
 		}

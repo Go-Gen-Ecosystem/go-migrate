@@ -199,7 +199,9 @@ func (p planner) down(s *snapshot, t DownTarget) ([]*unit, error) {
 			problems = append(problems, fmt.Errorf("version %s (%s): %w", r.Version, r.Script, ErrMissingMigration))
 		case drifted(u, r):
 			problems = append(problems, fmt.Errorf("version %s (%s): %w", u.Version, u.Source, ErrChecksumMismatch))
-		case !u.Reversible && r.Kind != history.KindMarked:
+		case r.Kind == history.KindMarked:
+			plan = append(plan, u.rollbackStep(true))
+		case !u.Reversible:
 			problems = append(problems, fmt.Errorf("version %s (%s): %w", u.Version, u.Source, ErrIrreversible))
 		default:
 			plan = append(plan, u)

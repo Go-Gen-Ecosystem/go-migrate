@@ -38,7 +38,15 @@ func TestMarkRanRollbackKeepsPreexistingObject(t *testing.T) {
 	if rr, err := m.Repair(ctx, RepairTarget{Migration: "1", Action: RepairAcceptChecksum}); err != nil || len(rr.Realigned) != 1 {
 		t.Fatalf("Repair marked migration = %+v, %v", rr, err)
 	}
-	res, err = m.Down(ctx, DownTarget{})
+	rollback, err := m.PlanDown(ctx, DownTarget{})
+	if err != nil || len(rollback) != 1 || len(m.Statements(rollback[0], Down)) != 0 {
+		t.Fatalf("adopted rollback preview = %+v, %v", rollback, err)
+	}
+	id := m.PlanID(Down, rollback)
+	if id == m.PlanID(Down, m.Migrations()) {
+		t.Fatal("history-only and SQL rollback approvals must differ")
+	}
+	res, err = m.Down(ctx, DownTarget{}, ExpectPlan(id))
 	if err != nil || !res.Applied[0].MarkedRan {
 		t.Fatalf("Down = %+v, %v", res, err)
 	}
