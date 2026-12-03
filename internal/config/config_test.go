@@ -13,10 +13,36 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	mysqldriver "github.com/go-sql-driver/mysql"
 )
 
 func env(m map[string]string) func(string) (string, bool) {
 	return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+}
+
+func TestMySQLDSNExplicitParametersTakePrecedence(t *testing.T) {
+	for _, dsn := range []string{
+		"mysql://user:p%3Fw@db/app?tls=true&timeout=3s&sql_mode=ANSI",
+		"user:p?w@tcp(db:3306)/app?tls=true&timeout=3s&sql_mode=ANSI",
+	} {
+		_, resolved, err := Resolve(Database{Driver: "mysql", DSN: dsn, Params: map[string]string{
+			"tls": "false", "timeout": "8s", "sql_mode": "TRADITIONAL", "readTimeout": "2s",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := mysqldriver.ParseDSN(resolved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.TLS == nil || cfg.TLSConfig != "true" || cfg.Timeout != 3*time.Second ||
+			cfg.Params["sql_mode"] != "ANSI" || cfg.ReadTimeout != 2*time.Second ||
+			cfg.Passwd != "p?w" || !cfg.ParseTime || cfg.Loc != time.UTC {
+			t.Fatalf("unexpected effective driver options: tls=%q timeout=%v readTimeout=%v sql_mode=%q",
+				cfg.TLSConfig, cfg.Timeout, cfg.ReadTimeout, cfg.Params["sql_mode"])
+		}
+	}
 }
 
 func TestSQLServerConnectionConfiguration(t *testing.T) {

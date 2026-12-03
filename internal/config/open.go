@@ -394,14 +394,15 @@ func postgresDSN(db Database) (string, error) {
 // mysqlDSN accepts a go-sql-driver DSN, a mysql:// URL, or fields, and always
 // sets parseTime=true and UTC so the history table's timestamps scan.
 func mysqlDSN(db Database) (string, error) {
-	var mc *mysqldriver.Config
+	dsn := db.DSN
+	var rawQuery string
 	switch {
-	case strings.HasPrefix(strings.ToLower(db.DSN), "mysql://"):
-		u, err := url.Parse(db.DSN)
+	case strings.HasPrefix(strings.ToLower(dsn), "mysql://"):
+		u, err := url.Parse(dsn)
 		if err != nil {
 			return "", errors.New("invalid mysql:// URL")
 		}
-		mc = mysqldriver.NewConfig()
+		mc := mysqldriver.NewConfig()
 		mc.Net, mc.Addr, mc.DBName = "tcp", u.Host, strings.TrimPrefix(u.Path, "/")
 		if u.Port() == "" {
 			mc.Addr = net.JoinHostPort(u.Hostname(), strconv.Itoa(defaultMySQLPort))
@@ -410,33 +411,40 @@ func mysqlDSN(db Database) (string, error) {
 			mc.User = u.User.Username()
 			mc.Passwd, _ = u.User.Password()
 		}
-		mc.Params = map[string]string{}
-		for k, v := range u.Query() {
-			mc.Params[k] = v[0]
-		}
-	case db.DSN != "":
-		parsed, err := mysqldriver.ParseDSN(db.DSN)
-		if err != nil {
-			return "", errors.New("invalid mysql DSN") // the parser error can echo the DSN
-		}
-		mc = parsed
+		dsn = mc.FormatDSN()
+		rawQuery = u.RawQuery
+	case dsn != "":
+		// Like the driver, locate the database after the last slash. A
+		// question mark in a native DSN password belongs to the password.
+		start := strings.LastIndexByte(dsn, '/') + 1
+		database, raw, _ := strings.Cut(dsn[start:], "?")
+		dsn = dsn[:start] + database
+		rawQuery = raw
 	default:
 		if db.Name == "" {
 			return "", ErrNoDatabase
 		}
-		mc = mysqldriver.NewConfig()
+		mc := mysqldriver.NewConfig()
 		mc.Net = "tcp"
 		mc.Addr = net.JoinHostPort(or(db.Host, defaultHost), strconv.Itoa(orInt(db.Port, defaultMySQLPort)))
 		mc.User, mc.Passwd, mc.DBName = db.User, db.Password, db.Name
+		dsn = mc.FormatDSN()
 	}
-	if mc.Params == nil {
-		mc.Params = map[string]string{}
+	params, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", errors.New("invalid mysql DSN parameters")
 	}
 	for k, v := range db.Params {
-		mc.Params[k] = v
+		if !params.Has(k) {
+			params.Set(k, v)
+		}
 	}
-	mc.ParseTime = true
-	mc.Loc = time.UTC
+	params.Set("parseTime", "true")
+	params.Del("loc") // The driver's default is UTC.
+	mc, err := mysqldriver.ParseDSN(dsn + "?" + params.Encode())
+	if err != nil {
+		return "", errors.New("invalid mysql DSN")
+	}
 	return mc.FormatDSN(), nil
 }
 
