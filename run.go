@@ -263,6 +263,14 @@ func (r runner) execute(ctx context.Context, plan []*unit, dir Direction, s *sna
 	return nil
 }
 
+// recordMarked reports the history-only step after its write succeeds.
+func (r *Result) recordMarked(m Migration, err error) error {
+	if err == nil {
+		r.Applied = append(r.Applied, Applied{Migration: m, MarkedRan: true})
+	}
+	return err
+}
+
 func (r runner) logComplete(res *Result) {
 	r.a.opts.logger.Typed().Int(logCount, len(res.Applied)).Str(logDirection, res.Direction.String()).Info("migration run complete")
 }
@@ -274,8 +282,7 @@ func (r runner) logComplete(res *Result) {
 func (r runner) bypass(ctx context.Context, u *unit, dir Direction, s *snapshot, res *Result) (bool, error) {
 	if dir == Down {
 		if u.HistoryOnly {
-			res.Applied = append(res.Applied, Applied{Migration: u.Migration, MarkedRan: true})
-			return true, r.a.forget(ctx, u)
+			return true, res.recordMarked(u.Migration, r.a.forget(ctx, u))
 		}
 		return false, nil
 	}
@@ -293,8 +300,7 @@ func (r runner) bypass(ctx context.Context, u *unit, dir Direction, s *snapshot,
 		r.a.opts.logger.Typed().Str(logVersion, u.Label()).Info("precondition not met: skipped for this run")
 		return true, nil
 	case script.MarkRan:
-		res.Applied = append(res.Applied, Applied{Migration: u.Migration, MarkedRan: true})
-		return true, r.a.markRan(ctx, u, s)
+		return true, res.recordMarked(u.Migration, r.a.markRan(ctx, u, s))
 	default:
 		return false, nil
 	}

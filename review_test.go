@@ -66,6 +66,46 @@ func TestMarkRanRollbackKeepsPreexistingObject(t *testing.T) {
 	}
 }
 
+func TestMarkedResultReportsOnlyPersistedHistory(t *testing.T) {
+	ctx, db := t.Context(), openDB(t)
+	fsys := files("1_base.sql", "CREATE TABLE base (id INTEGER);")
+	if _, err := newM(t, db, fsys).Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const adopted = "-- +migrate Precondition onFail=MARK_RAN expect=0 SELECT 1\nCREATE TABLE unused (id INTEGER);"
+	for _, file := range []string{"2_second.sql", "3_third.sql"} {
+		fsys[file] = &fstest.MapFile{Data: []byte(adopted)}
+	}
+	m := newM(t, db, fsys)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertPartial := func(res *Result, err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "refused") || len(res.Applied) != 1 ||
+			res.Applied[0].Version != want || !res.Applied[0].MarkedRan {
+			t.Fatalf("partial result = %+v, %v; want only version %s", res, err, want)
+		}
+		var rows string
+		if err := db.QueryRow("SELECT group_concat(version, ',') FROM (SELECT version FROM gomigrate_history ORDER BY installed_rank)").Scan(&rows); err != nil || rows != "1,2" {
+			t.Fatalf("persisted versions = %q, %v; want 1,2", rows, err)
+		}
+	}
+	exec("CREATE TRIGGER refuse_mark BEFORE INSERT ON gomigrate_history WHEN NEW.version='3' BEGIN SELECT RAISE(ABORT,'refused'); END")
+	res, err := m.Up(ctx)
+	assertPartial(res, err, "2")
+	exec("DROP TRIGGER refuse_mark")
+	if _, err := m.Up(ctx); err != nil {
+		t.Fatal(err)
+	}
+	exec("CREATE TRIGGER refuse_forget BEFORE DELETE ON gomigrate_history WHEN OLD.version='2' BEGIN SELECT RAISE(ABORT,'refused'); END")
+	res, err = m.Down(ctx, DownTarget{Steps: 2})
+	assertPartial(res, err, "3")
+}
+
 func TestMarkedRepeatableRetainsIdentityAcrossRollbackAndReapply(t *testing.T) {
 	for _, legacy := range []bool{false, true} {
 		name := "fresh"
