@@ -37,11 +37,6 @@ func TestCrateDBOfflineCatalogThroughCLIAndMCP(t *testing.T) {
 	if env, failed := call(t, client, "lint", nil); failed || !env.OK {
 		t.Fatalf("MCP lint rejected valid catalog: %+v", env)
 	}
-	for _, tool := range []string{"plan", "apply", "rollback"} {
-		if env, failed := call(t, client, tool, nil); !failed || env.Error == nil || env.Error.Code != "invalid_argument" || !strings.Contains(env.Error.Message, "offline table catalog") {
-			t.Fatalf("MCP allowed an online operation, %s: %+v", tool, env)
-		}
-	}
 	write(t, "migrations/1_events.down.sql", "DROP TABLE other")
 	if env, failed := call(t, client, "lint", nil); !failed || env.OK {
 		t.Fatalf("MCP accepted a mismatched rollback: %+v", env)
@@ -51,12 +46,12 @@ func TestCrateDBOfflineCatalogThroughCLIAndMCP(t *testing.T) {
 	}
 }
 
-func TestCrateDBOfflineCatalogRejectsOnlineAndSQLScaffolding(t *testing.T) {
+func TestCrateDBRejectsInvalidRoutesAndSQLScaffolding(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
-		{"--dsn", "cratedb://private-password@127.0.0.1/doc", "up"},
+		{"--dsn", "cratedb://private-password@127.0.0.1/doc", "bootstrap"},
 		{"--driver", "postgres", "--dsn", "cratedb://private-password@127.0.0.1/doc", "status"},
-		{"--driver", "cratedb", "--dsn", "postgres://private-password@127.0.0.1/doc", "up", "--dry-run"},
+		{"--driver", "cratedb", "--dsn", "postgres://private-password@127.0.0.1/doc", "bootstrap"},
 		{"--driver", "cratedb", "create", "demo"},
 		{"--driver", "cratedb", "--cluster", "ignored", "lint"},
 		{"--driver", "cratedb", "--baseline-on-migrate", "1", "lint"},
@@ -64,10 +59,22 @@ func TestCrateDBOfflineCatalogRejectsOnlineAndSQLScaffolding(t *testing.T) {
 		out, code := runCLI(t, nil, append([]string{"-o", "json"}, args...)...)
 		env := decode(t, out)
 		if code != ExitError || env.Error == nil || env.Error.Code != "invalid_argument" || strings.Contains(out, "private-password") {
-			t.Fatalf("refused catalog-only operation: %d %s", code, out)
+			t.Fatalf("invalid route or unsupported option: %d %s", code, out)
 		}
 	}
 	if entries, err := os.ReadDir("."); err != nil || len(entries) != 0 {
 		t.Fatal("refused operation created files")
+	}
+}
+
+func TestCrateDBInitProducesNativeStarter(t *testing.T) {
+	t.Chdir(t.TempDir())
+	out, code := runCLI(t, nil, "init", "--init-driver", "cratedb")
+	if code != ExitOK || !strings.Contains(out, "bootstrap") {
+		t.Fatalf("native init: %d %s", code, out)
+	}
+	cfg, err := os.ReadFile(config.DefaultPath)
+	if err != nil || !strings.Contains(string(cfg), "cratedb://localhost:5432/doc?gomigrate_schema=app&sslmode=verify-full") {
+		t.Fatalf("native starter configuration: %s %v", cfg, err)
 	}
 }

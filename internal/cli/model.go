@@ -12,6 +12,7 @@ import (
 	"github.com/go-gen-ecosystem/go-migrate/cassandra"
 	"github.com/go-gen-ecosystem/go-migrate/clickhouse"
 	"github.com/go-gen-ecosystem/go-migrate/cockroachdb"
+	"github.com/go-gen-ecosystem/go-migrate/cratedb"
 	"github.com/go-gen-ecosystem/go-migrate/firebird"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
 	"github.com/go-gen-ecosystem/go-migrate/mongodb"
@@ -67,7 +68,7 @@ var cliCodes = []struct {
 	{config.ErrCockroachDBConfig, "invalid_argument"},
 	{config.ErrYugabyteDBConfig, "invalid_argument"},
 	{config.ErrRedshiftOffline, "invalid_argument"},
-	{config.ErrCrateDBOffline, "invalid_argument"},
+	{config.ErrCrateDBConfig, "invalid_argument"},
 	{config.ErrFirebirdConfig, "invalid_argument"},
 	{config.ErrSpannerConfig, "invalid_argument"},
 	{config.ErrNoDatabase, "no_database"},
@@ -108,6 +109,10 @@ func errorCodes(err error) []string {
 		{scylladb.ErrTopology, "scylladb_topology_unavailable"},
 		{scylladb.ErrEvidence, "scylladb_schema_unverified"},
 		{cockroachdb.ErrControlState, "cockroachdb_control_state"},
+		{cratedb.ErrControlState, "cratedb_control_state"},
+		{cratedb.ErrEvidence, "cratedb_schema_unverified"},
+		{cratedb.ErrVisibility, "cratedb_visibility_insufficient"},
+		{cratedb.ErrDatabase, "cratedb_database_unavailable"},
 		{yugabytedb.ErrControlState, "yugabytedb_control_state"},
 		{yugabytedb.ErrEvidence, "yugabytedb_schema_unverified"},
 		{yugabytedb.ErrDatabase, "yugabytedb_database_unavailable"},

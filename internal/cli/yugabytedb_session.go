@@ -5,11 +5,9 @@ package cli
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/config"
@@ -17,7 +15,7 @@ import (
 )
 
 type yugabyteDBSession struct {
-	db     *sql.DB
+	*singleSchemaSession[yugabytedb.Plan]
 	runner *yugabytedb.Runner
 }
 
@@ -58,90 +56,21 @@ func (g *globals) openYugabyteDB(ctx context.Context, cfg config.Config, operati
 	if err != nil {
 		return nil, err
 	}
-	s := &yugabyteDBSession{db: db}
+	s := &yugabyteDBSession{singleSchemaSession: &singleSchemaSession[yugabytedb.Plan]{db: db, name: "YugabyteDB", project: projectYugabyteDBPlan}}
 	s.runner, err = yugabytedb.NewRunner(db, schema, catalog)
 	if err != nil {
 		return nil, errors.Join(err, s.close())
 	}
+	s.singleSchemaSession.runner = s.runner
 	return &session{native: s, cfg: cfg, dialect: config.YugabyteDBDriver}, nil
 }
 
-func (s *yugabyteDBSession) ready(ctx context.Context) error {
-	if s == nil || s.runner == nil || ctx == nil {
-		return migrate.ErrInvalidArgument
-	}
-	return ctx.Err()
-}
-
-func (s *yugabyteDBSession) plan(ctx context.Context, req nativeRequest) (planJSON, error) {
-	if err := validateSingleStepRequest("YugabyteDB", req); err != nil {
-		return planJSON{}, err
-	}
-	if err := s.ready(ctx); err != nil {
-		return planJSON{}, err
-	}
-	plan, err := s.runner.Plan(ctx, req.Direction)
-	if err != nil {
-		return planJSON{}, err
-	}
-	return singleSchemaPlan(plan.ID, plan.Direction, describeYugabyteDBPlan(plan), plan.SQL), nil
-}
-
-func (s *yugabyteDBSession) run(ctx context.Context, req nativeRequest, id string) (runJSON, error) {
-	out := runJSON{Direction: req.Direction.String(), Applied: []migrationJSON{}}
-	if err := validateSingleStepRequest("YugabyteDB", req); err != nil {
-		return out, err
-	}
-	if err := s.ready(ctx); err != nil {
-		return out, err
-	}
-	if strings.TrimSpace(id) == "" {
-		return out, migrate.ErrInvalidArgument
-	}
-	plan, err := s.runner.Execute(ctx, req.Direction, id)
-	if err != nil {
-		return out, err
-	}
-	if plan.Version != "" {
-		out.Applied = append(out.Applied, describeYugabyteDBPlan(plan))
-	}
-	return out, nil
+func projectYugabyteDBPlan(plan yugabytedb.Plan) singleSchemaStep {
+	return singleSchemaStep{id: plan.ID, direction: plan.Direction, row: describeYugabyteDBPlan(plan), sql: plan.SQL}
 }
 
 func describeYugabyteDBPlan(plan yugabytedb.Plan) migrationJSON {
 	return migrationJSON{Version: plan.Version, Description: plan.Description, Source: plan.Source, Checksum: plan.Checksum, NoTransaction: true}
-}
-
-func (s *yugabyteDBSession) status(ctx context.Context) (statusJSON, error) {
-	if err := s.ready(ctx); err != nil {
-		return statusJSON{}, err
-	}
-	status, err := s.runner.Status(ctx)
-	if err != nil {
-		return statusJSON{}, err
-	}
-	return newStatus(&status), nil
-}
-
-func (s *yugabyteDBSession) validate(ctx context.Context) error {
-	if err := s.ready(ctx); err != nil {
-		return err
-	}
-	return s.runner.Validate(ctx)
-}
-
-func (s *yugabyteDBSession) bootstrap(ctx context.Context) error {
-	if err := s.ready(ctx); err != nil {
-		return err
-	}
-	return s.runner.Initialize(ctx)
-}
-
-func (s *yugabyteDBSession) resumeClaim(ctx context.Context, token string) error {
-	if err := s.ready(ctx); err != nil {
-		return err
-	}
-	return s.runner.Resume(ctx, token)
 }
 
 type yugabyteDBClaimJSON struct {
@@ -196,13 +125,4 @@ func emitYugabyteDBClaim(p *printer, claim *yugabytedb.Claim, err error) error {
 		p.printf("  Table: %s | Before OID: %d | Observed OID: %d\n", claim.Table, claim.BeforeOID, claim.ObservedOID)
 		p.printf("  Observed: %t | Exists: %t | Can resume: %t\n", claim.Observed, claim.Exists, claim.CanResume)
 	}, err)
-}
-
-func (s *yugabyteDBSession) close() error {
-	if s != nil && s.db != nil {
-		if err := s.db.Close(); err != nil {
-			return errors.New("disconnect from YugabyteDB failed")
-		}
-	}
-	return nil
 }

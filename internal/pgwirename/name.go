@@ -29,6 +29,13 @@ func ValidYugabyteSchema(name string) bool {
 	return ValidIdentifier(name) && !YugabyteReservedObject(name) && !strings.EqualFold(name, "information_schema")
 }
 
+// ValidCrateDBSchema excludes protected, system and migration namespaces while
+// preserving the case of application schema names.
+func ValidCrateDBSchema(name string) bool {
+	n := strings.ToLower(name)
+	return ValidIdentifier(name) && !strings.HasPrefix(n, "_") && !strings.HasPrefix(n, "gomigrate_") && !strings.HasPrefix(n, "pg_") && n != "blob" && n != "sys" && n != "information_schema"
+}
+
 // YugabyteReservedObject reports a prefix reserved by the YSQL profile.
 func YugabyteReservedObject(name string) bool {
 	n := strings.ToLower(name)

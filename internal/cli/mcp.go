@@ -35,7 +35,7 @@ var (
 var directiveLine = regexp.MustCompile(`(?im)^\s*--\s*\+(?:migrate|goose)\b`)
 
 const mcpInstructions = `gomigrate manages versioned SQL migrations, native MongoDB commands, self-managed ClickHouse DDL, native Neo4j schema Cypher, Cassandra and ScyllaDB table CQL and native CockroachDB, YugabyteDB and Firebird table SQL.
-The redshift SQL profile supports offline lint only. CrateDB validates local versioned CREATE/DROP TABLE pairs offline.
+The redshift SQL profile supports offline lint only. On single-node CrateDB, each approved plan runs one CREATE or DROP TABLE from a local catalog. An unresolved claim blocks execution until the operator verifies the outcome. Recovery never resends the DDL.
 Safe workflow: call status; author changes with create_migration; check them with lint;
 call plan to get the ordered SQL, canonical Cypher, CQL or Extended JSON commands and target-bound plan_id for review.
 MongoDB command files are authored manually; SQL creation, tags and lint overrides are unsupported.
@@ -133,7 +133,7 @@ func newMCPServer(g *globals, version string, grant *mcpGrant) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "plan", Annotations: readOnly,
 		Description: "Dry run: migrations, exact ordered SQL, native Neo4j Cypher, Cassandra/ScyllaDB CQL or MongoDB Extended JSON commands, and the plan_id that apply (direction=up) or rollback (direction=down) would execute."}, t.plan)
 	mcp.AddTool(s, &mcp.Tool{Name: "lint", Annotations: readOnly,
-		Description: "Static risk analysis of SQL; native MongoDB, ClickHouse, Neo4j, Cassandra, ScyllaDB, CockroachDB and YugabyteDB profiles validate their local catalogs structurally without execution or online completion checks. Needs no database."}, t.lint)
+		Description: "Analyze SQL migration risks or validate the local catalog structure for a native database profile. Runs offline."}, t.lint)
 	mcp.AddTool(s, &mcp.Tool{Name: "create_migration", Annotations: &mcp.ToolAnnotations{DestructiveHint: new(bool)},
 		Description: "Write a new migration file with the given up and down SQL, then validate and lint it. Does not touch the database."}, t.create)
 	mcp.AddTool(s, &mcp.Tool{Name: "apply", Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},

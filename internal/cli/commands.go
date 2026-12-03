@@ -49,6 +49,7 @@ func newInitCmd(g *globals) *cobra.Command {
 				return err
 			}
 			offlineName := config.OfflineSQLName(driver)
+			pgWireDSN := pgWireStarterDSN(driver)
 			if offlineName != "" && cmd.Flags().Changed("init-dsn") {
 				return fmt.Errorf("the offline %s profile does not accept --init-dsn: %w", offlineName, migrate.ErrInvalidArgument)
 			}
@@ -70,16 +71,11 @@ func newInitCmd(g *globals) *cobra.Command {
 					dsn = "firebird://localhost/example"
 				}
 				body = fmt.Sprintf("database:\n  driver: firebird\n  dsn: %s\n  user: ${FIREBIRD_USER}\n  password: ${FIREBIRD_PASSWORD}\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
-			case isYugabyteDB(driver):
+			case pgWireDSN != "":
 				if !cmd.Flags().Changed("init-dsn") {
-					dsn = "yugabytedb://localhost:5433/app?gomigrate_schema=public&sslmode=verify-full"
+					dsn = pgWireDSN
 				}
-				body = fmt.Sprintf("database:\n  driver: yugabytedb\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
-			case isCockroachDB(driver):
-				if !cmd.Flags().Changed("init-dsn") {
-					dsn = "cockroachdb://localhost:26257/app?gomigrate_schema=public&sslmode=verify-full"
-				}
-				body = fmt.Sprintf("database:\n  driver: cockroachdb\n  dsn: %s\nmigrations:\n  dir: %s\n", strconv.Quote(dsn), strconv.Quote(dir))
+				body = fmt.Sprintf("database:\n  driver: %s\n  dsn: %s\nmigrations:\n  dir: %s\n", strings.ToLower(driver), strconv.Quote(dsn), strconv.Quote(dir))
 			case isMongoDB(driver):
 				if !cmd.Flags().Changed("init-dsn") {
 					dsn = "mongodb://localhost:27017/app"
@@ -112,7 +108,7 @@ func newInitCmd(g *globals) *cobra.Command {
 					p.printf("Created %s and %s/\nNext: configure Firebird 5 database and credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql. Use receipt --plan-id after an uncertain commit.\n", path, dir)
 					return
 				}
-				if isCockroachDB(driver) || isYugabyteDB(driver) {
+				if pgWireDSN != "" {
 					p.printf("Created %s and %s/\nNext: configure your database, gomigrate_schema and TLS credentials; author version_description.up.sql with one CREATE TABLE and optional matching .down.sql DROP TABLE; run gomigrate lint, bootstrap, then up --sql.\n", path, dir)
 					return
 				}
@@ -136,6 +132,19 @@ func newInitCmd(g *globals) *cobra.Command {
 	cmd.Flags().StringVar(&driver, "init-driver", "sqlite", "driver written to the new config")
 	cmd.Flags().StringVar(&dsn, "init-dsn", "app.db", "DSN written to the new config (use ${ENV_VAR} for secrets)")
 	return cmd
+}
+
+func pgWireStarterDSN(driver string) string {
+	switch strings.ToLower(driver) {
+	case config.CockroachDBDriver:
+		return "cockroachdb://localhost:26257/app?gomigrate_schema=public&sslmode=verify-full"
+	case config.YugabyteDBDriver:
+		return "yugabytedb://localhost:5433/app?gomigrate_schema=public&sslmode=verify-full"
+	case config.CrateDBDriver:
+		return "cratedb://localhost:5432/doc?gomigrate_schema=app&sslmode=verify-full"
+	default:
+		return ""
+	}
 }
 
 var nameSanitizer = regexp.MustCompile(`[^a-z0-9]+`)

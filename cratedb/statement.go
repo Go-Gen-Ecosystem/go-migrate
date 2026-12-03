@@ -114,15 +114,7 @@ func relationIdentifier(name string) bool {
 }
 
 func validSchema(schema string) bool {
-	if !relationIdentifier(schema) || strings.HasPrefix(strings.ToLower(schema), "pg_") {
-		return false
-	}
-	switch strings.ToLower(schema) {
-	case "blob", "sys", "information_schema":
-		return false
-	default:
-		return true
-	}
+	return pgwirename.ValidCrateDBSchema(schema)
 }
 
 // CrateDB's reserved-keyword list plus type names. Quoting bypasses keyword

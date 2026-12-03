@@ -9,7 +9,7 @@
 
 Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
 go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5 and YugabyteDB YSQL through the CLI, Go API and MCP.
+The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table creation and rollback on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5, YugabyteDB YSQL and single-node CrateDB through the CLI, Go API and MCP.
 Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
@@ -1106,7 +1106,17 @@ versioned pairs. Each Up file creates one table with a single-column primary
 key. An optional Down file must drop that same table. For example,
 `1_events.up.sql` can contain `CREATE TABLE events (id INTEGER PRIMARY KEY, message TEXT)`
 and `1_events.down.sql` can contain `DROP TABLE events`. The Go entry point is
-`cratedb.ParseCatalog(fsys)`. The CLI and MCP expose offline catalog validation.
+`cratedb.ParseCatalog(fsys)`.
+
+For the CLI, set `GOMIGRATE_DSN` to a URI such as
+`cratedb://db.example:5432/doc?gomigrate_schema=app&sslmode=verify-full`.
+The database path selects the connection's default schema. The runner qualifies
+its application and control tables with the explicit `gomigrate_schema`.
+Run `gomigrate bootstrap` once. Review `gomigrate -o json up --dry-run`, then
+run `gomigrate up --expect-plan <id>`. Each plan covers one statement. MCP
+execution requires a matching operator startup grant for that plan and
+direction. Operators can inspect an interrupted claim with `gomigrate inspect-claim`
+and finalize a verified outcome with `gomigrate resume --token <token>`.
 
 Go applications can use `cratedb.NewRunner(db, schema, catalog)` against an
 isolated single-node target. Call `Initialize` once, inspect the SQL returned

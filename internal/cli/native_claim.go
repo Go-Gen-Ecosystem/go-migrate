@@ -58,7 +58,7 @@ func newNativeClaimCmd(g *globals, resume bool) *cobra.Command {
 		},
 	}
 	if resume {
-		cmd.Flags().StringVar(&token, "token", "", "exact pending claim token from inspect-claim (required for CockroachDB and YugabyteDB)")
+		cmd.Flags().StringVar(&token, "token", "", "exact pending claim token from inspect-claim (required for CockroachDB, YugabyteDB and CrateDB)")
 	}
 	return cmd
 }

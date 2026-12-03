@@ -38,6 +38,12 @@ const YugabyteDBDriver = "yugabytedb"
 // ErrYugabyteDBConfig redacts URI credentials and TLS filenames.
 var ErrYugabyteDBConfig = errors.New("invalid YugabyteDB connection configuration; use a URI with an explicit database, gomigrate_schema and verified TLS")
 
+// CrateDBDriver selects the native CrateDB table runner.
+const CrateDBDriver = "cratedb"
+
+// ErrCrateDBConfig redacts URI credentials and TLS filenames.
+var ErrCrateDBConfig = errors.New("invalid CrateDB connection configuration; use a URI with an explicit database, gomigrate_schema and verified TLS")
+
 type nativePGWireProfile struct {
 	driver, defaultPort string
 	invalid, connect    error
@@ -46,6 +52,7 @@ type nativePGWireProfile struct {
 
 var cockroachProfile = nativePGWireProfile{CockroachDBDriver, "26257", ErrCockroachDBConfig, errCockroachDBConnect, pgwirename.ValidCockroachSchema}
 var yugabyteProfile = nativePGWireProfile{YugabyteDBDriver, "5433", ErrYugabyteDBConfig, errors.New("cannot connect to YugabyteDB; check the server, database, credentials and verified TLS settings"), pgwirename.ValidYugabyteSchema}
+var crateProfile = nativePGWireProfile{CrateDBDriver, "5432", ErrCrateDBConfig, errors.New("cannot connect to CrateDB; check the server, database, credentials and verified TLS settings"), pgwirename.ValidCrateDBSchema}
 
 func pgWireProfile(driver string) *nativePGWireProfile {
 	switch strings.ToLower(strings.TrimSpace(driver)) {
@@ -53,6 +60,8 @@ func pgWireProfile(driver string) *nativePGWireProfile {
 		return &cockroachProfile
 	case YugabyteDBDriver:
 		return &yugabyteProfile
+	case CrateDBDriver:
+		return &crateProfile
 	default:
 		return nil
 	}
@@ -82,6 +91,14 @@ func OpenCockroachDB(ctx context.Context, db Database) (*sql.DB, string, error) 
 // OpenYugabyteDB opens a bounded, verified YSQL connection to an explicit schema.
 func OpenYugabyteDB(ctx context.Context, db Database) (*sql.DB, string, error) {
 	return yugabyteProfile.open(ctx, db)
+}
+
+// OpenCrateDB opens and pings a bounded PostgreSQL-wire pool for an explicit
+// application schema. The URI database is a connection setting; CrateDB reports
+// current_database() as "crate" independently. The native CrateDB runner must
+// verify the actual engine, node identity and metadata visibility before use.
+func OpenCrateDB(ctx context.Context, db Database) (*sql.DB, string, error) {
+	return crateProfile.open(ctx, db)
 }
 
 func (p *nativePGWireProfile) open(ctx context.Context, db Database) (*sql.DB, string, error) {
