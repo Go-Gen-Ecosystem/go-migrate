@@ -34,10 +34,30 @@ type windowGate struct {
 	drain                     chan struct{}
 	drained                   bool
 	hold                      bool
+	pendingBody, finishBody   chan struct{}
 	committed, release        chan struct{}
 	releaseOnce               sync.Once
 	upstream                  *url.URL
 	transport                 http.RoundTripper
+}
+
+// A complete JSON batch cannot reach the backend until the last byte is sent.
+// Keep that byte pending on the transport, independently of the response hold.
+type windowBodyEnd struct {
+	io.Reader
+	ctx             context.Context
+	pending, resume chan struct{}
+	once            sync.Once
+}
+
+func (end *windowBodyEnd) Read(p []byte) (int, error) {
+	end.once.Do(func() { close(end.pending) })
+	select {
+	case <-end.resume:
+		return end.Reader.Read(p)
+	case <-end.ctx.Done():
+		return 0, end.ctx.Err()
+	}
 }
 
 func (g *windowGate) ServeHTTP(out http.ResponseWriter, req *http.Request) {
@@ -80,6 +100,18 @@ func (g *windowGate) ServeHTTP(out http.ResponseWriter, req *http.Request) {
 	forward.URL = &endpoint
 	forward.RequestURI = ""
 	forward.Host = g.upstream.Host
+	if hold {
+		const maxBatch = 128 << 10
+		batch, err := io.ReadAll(io.LimitReader(req.Body, maxBatch+1))
+		if err != nil || len(batch) < 2 || len(batch) > maxBatch {
+			http.Error(out, "invalid fixture batch", http.StatusBadRequest)
+			return
+		}
+		last := len(batch) - 1
+		end := &windowBodyEnd{Reader: bytes.NewReader(batch[last:]), ctx: req.Context(), pending: g.pendingBody, resume: g.finishBody}
+		forward.Body = io.NopCloser(io.MultiReader(bytes.NewReader(batch[:last]), end))
+		forward.ContentLength = -1
+	}
 	g.mu.Lock()
 	g.proxied++
 	g.mu.Unlock()
@@ -150,6 +182,9 @@ func runRestoreWindow(t *testing.T, b windowBackend) {
 		t.Fatal(err)
 	}
 	gate := &windowGate{open: true, drain: make(chan struct{}), committed: make(chan struct{}), release: make(chan struct{}), upstream: u, transport: b.transport}
+	gate.pendingBody, gate.finishBody = make(chan struct{}), make(chan struct{})
+	finishBody := sync.OnceFunc(func() { close(gate.finishBody) })
+	defer finishBody()
 	t.Logf("project=go-migrate owner=%s resource=planned local test-only maintenance ingress; termination=release held ACK, close listener and await owned Execute goroutine", t.Name())
 	server := httptest.NewUnstartedServer(gate)
 	t.Logf("project=go-migrate owner=%s resource=maintenance listener address=%s; canonical backend=%s; termination=Server.Close", t.Name(), server.Listener.Addr(), b.endpoint)
@@ -273,6 +308,28 @@ func runRestoreWindow(t *testing.T, b windowBackend) {
 		}
 	})
 	select {
+	case <-gate.pendingBody:
+	case <-ctx.Done():
+		t.Fatal("backend transport did not request the final batch byte")
+	}
+	draining := gate.closeAdmission()
+	if len(b.query(`SELECT seq FROM main.gomigrate_events`)) != 1 || len(b.query(`SELECT name FROM main.sqlite_schema WHERE name='window_after'`)) != 0 {
+		t.Fatal("incomplete A already changed schema or history")
+	}
+	contender := runner(dataB, g0)
+	if _, err := contender.Execute(ctx, migrate.Up, approvedA.ID); !errors.Is(err, migrate.ErrCommitOutcomeUnknown) {
+		t.Fatalf("expected admission to refuse B before A committed: %v", err)
+	}
+	if active, forwarded, denied := gate.counts(); active != 1 || forwarded != 1 || denied != 1 {
+		t.Fatalf("precommit admission: active=%d forwarded=%d denied=%d", active, forwarded, denied)
+	}
+	select {
+	case <-draining:
+		t.Fatal("drain returned before A's request completed")
+	default:
+	}
+	finishBody()
+	select {
 	case <-gate.committed:
 	case <-ctx.Done():
 		t.Fatal("admitted write did not reach held upstream ACK")
@@ -281,13 +338,11 @@ func runRestoreWindow(t *testing.T, b windowBackend) {
 		t.Fatal("A was held before its real backend commit")
 	}
 	b.exec(`INSERT INTO main.window_after VALUES (?,?)`, 1, "acknowledged-after-backup")
-	draining := gate.closeAdmission()
 	select {
 	case <-draining:
 		t.Fatal("drain returned while admitted A ACK was held")
 	default:
 	}
-	contender := runner(dataB, g0)
 	pendingB := plan(contender)
 	if pendingB.Version != "3" {
 		t.Fatal("independent B did not inspect A's committed history")
@@ -380,13 +435,13 @@ func runRestoreWindow(t *testing.T, b windowBackend) {
 	if _, err := fresh.Execute(ctx, migrate.Up, review.ID); !errors.Is(err, migrate.ErrPlanChanged) {
 		t.Fatalf("fresh reviewed replay lost stale-review refusal: %v", err)
 	}
-	if _, f, d := gate.counts(); f != forwarded+1 || d != 2 {
+	if _, f, d := gate.counts(); f != forwarded+1 || d != 3 {
 		t.Fatalf("maintenance write counts: forwarded=%d denied=%d", f, d)
 	}
 	if len(b.query(`SELECT seq FROM main.gomigrate_events`)) != 2 || len(b.query(`SELECT name FROM main.sqlite_schema WHERE name='window_blocked'`)) != 0 {
 		t.Fatal("fresh review duplicated history or dispatched B")
 	}
-	t.Logf("maintenance evidence: admin load rejected at data edge without forwarding; A committed before held ACK; drain waited ACK; B denied twice with no upstream write (drain and restored G0); restored pre-backup row/receipt retained, acknowledged post-backup A row/receipt removed; G1 stale refusals before forwarding; fresh approval committed once; total proxy execute forwards=2 write denies=2 route rejects=1 backup_bytes=%d", len(backup))
+	t.Logf("maintenance evidence: B denied before A committed, while its ACK was held, and after restore before rotation; pre-backup row and receipt survived, acknowledged post-backup A was rolled back to the backup; fresh G1 approval committed once; execute forwards=2 write denies=3 route rejects=1 backup_bytes=%d", len(backup))
 }
 
 type windowSerialization interface {
