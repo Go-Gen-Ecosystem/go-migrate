@@ -218,16 +218,53 @@ func awaitNativeDDL(t *testing.T, db *sql.DB, topology evidence.Topology, entry 
 		if err != nil {
 			t.Fatalf("inspect exact native DDL entry failed: %v", err)
 		}
-		if report.State == want {
+		if nativeDDLSettled(report, want) {
 			return report
 		}
-		if report.State == evidence.Complete || report.State == evidence.Failed {
+		if report.State != want && (report.State == evidence.Complete || report.State == evidence.Failed) {
 			t.Fatalf("exact DDL state=%s, want %s", report.State, want)
 		}
 		select {
 		case <-ctx.Done():
 			t.Fatalf("DDL entry=%s state=%s reason=%s did not reach %s", entry, report.State, report.Reason, want)
 		case <-ticker.C:
+		}
+	}
+}
+
+func nativeDDLSettled(report evidence.DDLReport, want evidence.DDLState) bool {
+	if report.State != want {
+		return false
+	}
+	if want != evidence.Failed {
+		return true
+	}
+	// Production reports a failure immediately, even while another peer is
+	// active. This fixture also needs the successful peer's terminal evidence
+	// before checking the actual asymmetric result and cleaning up its tables.
+	if len(report.Hosts) == 0 {
+		return false
+	}
+	for _, host := range report.Hosts {
+		if !host.Expected || host.Status != "Finished" || host.ExceptionCode == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func TestNativeDDLFailureWaitsForEveryTarget(t *testing.T) {
+	success, failure := int64(0), int64(57)
+	for _, status := range []string{"Active", "Inactive", "Missing", "Finished"} {
+		for _, code := range []*int64{nil, &success} {
+			report := evidence.DDLReport{State: evidence.Failed, Hosts: []evidence.HostEvidence{
+				{Expected: true, Status: "Finished", ExceptionCode: &failure},
+				{Expected: true, Status: status, ExceptionCode: code},
+			}}
+			want := status == "Finished" && code != nil
+			if got := nativeDDLSettled(report, evidence.Failed); got != want {
+				t.Fatalf("partial failure peer status=%s code=%v: settled=%t, want %t", status, code, got, want)
+			}
 		}
 	}
 }
