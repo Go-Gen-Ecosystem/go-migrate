@@ -14,6 +14,7 @@ import (
 
 	migrate "github.com/go-gen-ecosystem/go-migrate"
 	"github.com/go-gen-ecosystem/go-migrate/internal/nativecatalog"
+	"github.com/go-gen-ecosystem/go-migrate/internal/source"
 	"github.com/go-gen-ecosystem/go-migrate/internal/tableddl"
 )
 
@@ -122,20 +123,25 @@ func (c *Catalog) Statement(version string, dir migrate.Direction) (Statement, e
 	if c == nil || dir != migrate.Up && dir != migrate.Down {
 		return Statement{}, migrate.ErrInvalidArgument
 	}
-	for _, e := range c.entries {
-		if e.metadata.Version == version {
-			s := e.up
-			if dir == migrate.Down {
-				if !e.metadata.Reversible {
-					return Statement{}, migrate.ErrIrreversible
-				}
-				s = e.down
-			}
-			s.Columns = slices.Clone(s.Columns)
-			return s, nil
-		}
+	if len(version) > 128 || !numericVersion.MatchString(version) {
+		return Statement{}, migrate.ErrInvalidVersion
 	}
-	return Statement{}, migrate.ErrVersionNotFound
+	i, ok := slices.BinarySearchFunc(c.entries, source.Canonical(version), func(e catalogEntry, v string) int {
+		return source.Compare(e.metadata.Version, v)
+	})
+	if !ok {
+		return Statement{}, migrate.ErrVersionNotFound
+	}
+	e := &c.entries[i]
+	s := e.up
+	if dir == migrate.Down {
+		if !e.metadata.Reversible {
+			return Statement{}, migrate.ErrIrreversible
+		}
+		s = e.down
+	}
+	s.Columns = slices.Clone(s.Columns)
+	return s, nil
 }
 
 func quote(s string) string                { return `"` + s + `"` }

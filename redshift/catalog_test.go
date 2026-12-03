@@ -13,6 +13,37 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+func TestCatalogStatementCanonicalizesVersionSelectors(t *testing.T) {
+	c, err := ParseCatalog(fstest.MapFS{
+		"0001_items.up.sql":   {Data: []byte("CREATE TABLE items(id INTEGER)")},
+		"0001_items.down.sql": {Data: []byte("DROP TABLE items")},
+		"02.010_other.up.sql": {Data: []byte("CREATE TABLE other(id INTEGER)")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"1", "0001", "01.0.00"} {
+		for _, dir := range []migrate.Direction{migrate.Up, migrate.Down} {
+			s, err := c.Statement(v, dir)
+			if err != nil || s.Table != "items" || s.create != (dir == migrate.Up) {
+				t.Fatalf("Statement(%q, %v) = %+v, %v", v, dir, s, err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		selector string
+		want     error
+	}{
+		{"bad", migrate.ErrInvalidVersion}, {"", migrate.ErrInvalidVersion}, {"1..2", migrate.ErrInvalidVersion},
+		{strings.Repeat("0", 129), migrate.ErrInvalidVersion}, {"0003", migrate.ErrVersionNotFound},
+		{"2.10.0", migrate.ErrIrreversible},
+	} {
+		if _, err := c.Statement(tc.selector, migrate.Down); !errors.Is(err, tc.want) {
+			t.Errorf("Statement(%q, Down) = %v, want %v", tc.selector, err, tc.want)
+		}
+	}
+}
+
 func TestCatalogRejectsUnboundedOrAmbiguousSQL(t *testing.T) {
 	for _, sql := range []string{
 		`CREATE TABLE stage".events(id INTEGER)`,
