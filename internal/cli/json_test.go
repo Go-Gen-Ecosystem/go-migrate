@@ -136,6 +136,73 @@ func decode(t *testing.T, out string) testEnvelope {
 	return e
 }
 
+func TestBaselineOnMigrateStatusMatchesUpPreview(t *testing.T) {
+	for _, tc := range []struct {
+		name, baseline string
+		existing       bool
+		pending        int
+		states         []string
+		versions       []string
+	}{
+		{"baseline_all", "2", true, 0, []string{"would baseline", "would baseline"}, nil},
+		{"baseline_first", "1", true, 1, []string{"would baseline", "pending"}, []string{"2"}},
+		{"empty_schema", "2", false, 2, []string{"pending", "pending"}, []string{"1", "2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.Mkdir("migrations", 0o755); err != nil {
+				t.Fatal(err)
+			}
+			write(t, "migrations/1_a.sql", "CREATE TABLE a (id INTEGER);")
+			write(t, "migrations/2_b.sql", "CREATE TABLE b (id INTEGER);")
+			db, err := sql.Open("sqlite", "app.db")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close() })
+			if tc.existing {
+				if _, err := db.Exec("CREATE TABLE legacy (id INTEGER)"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Omit the driver to exercise the default SQLite CLI composition.
+			env := map[string]string{"GOMIGRATE_DSN": "app.db"}
+			base := []string{"-o", "json", "--baseline-on-migrate", tc.baseline}
+			out, code := runCLI(t, env, append(base, "status", "--fail-on-pending")...)
+			wantCode := ExitOK
+			if tc.pending > 0 {
+				wantCode = ExitPending
+			}
+			e := decode(t, out)
+			var status statusJSON
+			if err := json.Unmarshal(e.Data, &status); code != wantCode || !e.OK || err != nil ||
+				status.Current != "" || status.Pending != tc.pending || len(status.Migrations) != 2 {
+				t.Fatalf("status --fail-on-pending = %d %s (%v)", code, out, err)
+			}
+			for i, migration := range status.Migrations {
+				if migration.Version != fmt.Sprint(i+1) || migration.State != tc.states[i] {
+					t.Fatalf("status row %d = %+v, want state %q", i, migration, tc.states[i])
+				}
+			}
+			out, code = runCLI(t, env, append(base, "up", "--sql")...)
+			e = decode(t, out)
+			var plan planJSON
+			if err := json.Unmarshal(e.Data, &plan); code != ExitOK || !e.OK || err != nil || !plan.DryRun || len(plan.Migrations) != tc.pending {
+				t.Fatalf("up --sql = %d %s (%v)", code, out, err)
+			}
+			for i, migration := range plan.Migrations {
+				if migration.Version != tc.versions[i] {
+					t.Fatalf("up --sql migration %d = %q, want %q", i, migration.Version, tc.versions[i])
+				}
+			}
+			var historyTables int
+			if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE name = 'gomigrate_history'").Scan(&historyTables); err != nil || historyTables != 0 {
+				t.Fatalf("read-only commands created history: count=%d (%v)", historyTables, err)
+			}
+		})
+	}
+}
+
 func TestUnknownCommitJSONError(t *testing.T) {
 	err := &migrate.MigrationError{
 		Version: "2", Direction: migrate.Up,

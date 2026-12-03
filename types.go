@@ -95,18 +95,19 @@ type State string
 
 // Migration states reported by Status.
 const (
-	StatePending    State = "pending"
-	StateApplied    State = "applied"
-	StateFailed     State = "failed"   // dirty: failed part-way, needs repair
-	StateModified   State = "modified" // applied, but the file changed since
-	StateMissing    State = "missing"  // applied, but no longer in the source
-	StateOutdated   State = "outdated" // repeatable whose content changed
-	StateBaseline   State = "baseline" // the baseline marker row
-	StateBelowBase  State = "below baseline"
-	StateOutOfOrder State = "out of order" // pending, older than the latest applied
-	StateSkipped    State = "skipped"      // excluded by DBMS, Context or Labels
-	StateMarkedRan  State = "marked ran"   // recorded by a MARK_RAN precondition, never executed
-	StateRunAlways  State = "run always"   // RunAlways repeatable: re-applied on every Up
+	StatePending      State = "pending"
+	StateApplied      State = "applied"
+	StateFailed       State = "failed"         // dirty: failed part-way, needs repair
+	StateModified     State = "modified"       // applied, but the file changed since
+	StateMissing      State = "missing"        // applied, but no longer in the source
+	StateOutdated     State = "outdated"       // repeatable whose content changed
+	StateBaseline     State = "baseline"       // the baseline marker row
+	StateWillBaseline State = "would baseline" // an automatic baseline would cover this version on the next Up
+	StateBelowBase    State = "below baseline"
+	StateOutOfOrder   State = "out of order" // pending, older than the latest applied
+	StateSkipped      State = "skipped"      // excluded by DBMS, Context or Labels
+	StateMarkedRan    State = "marked ran"   // recorded by a MARK_RAN precondition, never executed
+	StateRunAlways    State = "run always"   // RunAlways repeatable: re-applied on every Up
 )
 
 // Info is a migration together with its state and history row (if any).

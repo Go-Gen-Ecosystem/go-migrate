@@ -18,18 +18,35 @@ import (
 // and never creates the history table. Pending counts what Up would apply,
 // excluding RunAlways repeatables (they run every time and are never "behind").
 func (m *Migrator) Status(ctx context.Context) (*Status, error) {
-	s, err := m.readHistory(ctx)
-	if err != nil {
-		return nil, err
-	}
-	in := m.plan.inspect(s, true)
-	return &Status{
-		Current:                  s.latest,
-		Dirty:                    len(s.dirty) > 0 || s.callbackRecovery,
-		CallbackRecoveryRequired: s.callbackRecovery,
-		Pending:                  len(in.pending) - in.always,
-		Migrations:               in.infos,
-	}, nil
+	var status *Status
+	err := m.historySession(ctx, func(conn *sql.Conn, table dialect.Table) error {
+		observed, err := readSnapshot(ctx, conn, history.New(m.dialect, table))
+		if err != nil {
+			return err
+		}
+		projected, baseline, err := m.simulateBaseline(ctx, conn, table, observed)
+		if err != nil {
+			return err
+		}
+		in := m.plan.inspect(projected, true)
+		if baseline != "" {
+			for i := range in.infos {
+				switch in.infos[i].State {
+				case StateBelowBase, StateBaseline:
+					in.infos[i].State = StateWillBaseline
+				}
+			}
+		}
+		status = &Status{
+			Current:                  observed.latest,
+			Dirty:                    len(observed.dirty) > 0 || observed.callbackRecovery,
+			CallbackRecoveryRequired: observed.callbackRecovery,
+			Pending:                  len(in.pending) - in.always,
+			Migrations:               in.infos,
+		}
+		return nil
+	})
+	return status, err
 }
 
 // Validate reports, without changing anything, every problem that would make
