@@ -240,15 +240,27 @@ func inspectStatement(ctx context.Context, tx graphTx, st Statement) (schemaObje
 	}
 }
 
-func inspectNamedSchema(ctx context.Context, tx graphTx, name string, control bool) (schemaObject, error) {
+func readNamedSchema(ctx context.Context, tx graphTx, name string) ([]*bolt.Record, []*bolt.Record, error) {
 	indexes, err := tx.rows(ctx, indexEvidence, map[string]any{"name": name})
 	if err != nil {
-		return schemaObject{}, err
+		return nil, nil, err
 	}
 	constraints, err := tx.rows(ctx, constraintEvidence, map[string]any{"name": name})
 	if err != nil {
+		return nil, nil, err
+	}
+	return indexes, constraints, nil
+}
+
+func inspectNamedSchema(ctx context.Context, tx graphTx, name string, control bool) (schemaObject, error) {
+	indexes, constraints, err := readNamedSchema(ctx, tx, name)
+	if err != nil {
 		return schemaObject{}, err
 	}
+	return namedSchemaEvidence(indexes, constraints, name, control)
+}
+
+func namedSchemaEvidence(indexes, constraints []*bolt.Record, name string, control bool) (schemaObject, error) {
 	if len(indexes) > 1 || len(constraints) > 1 {
 		return schemaObject{}, schemaEvidenceError()
 	}

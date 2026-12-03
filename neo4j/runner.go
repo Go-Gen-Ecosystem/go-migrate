@@ -59,23 +59,60 @@ type prepared struct {
 var errBootstrapIncomplete = errors.New("Neo4j bootstrap stage has not committed")
 
 func bootstrapConstraintReady(ctx context.Context, tx graphTx) error {
-	obj, err := inspectNamedSchema(ctx, tx, controlConstraint, true)
+	indexes, constraints, err := readNamedSchema(ctx, tx, controlConstraint)
 	if err != nil {
 		return err
 	}
-	if !obj.Exists {
-		return errBootstrapIncomplete
-	}
-	if validControlShape(obj) {
-		return nil
-	}
-	if obj.State == "POPULATING" {
-		obj.State = "ONLINE"
-		if validControlShape(obj) {
+	obj, err := namedSchemaEvidence(indexes, constraints, controlConstraint, true)
+	if err == nil {
+		if !obj.Exists {
 			return errBootstrapIncomplete
 		}
+		if validControlShape(obj) {
+			return nil
+		}
+		if obj.State == "POPULATING" {
+			obj.State = "ONLINE"
+			if validControlShape(obj) {
+				return errBootstrapIncomplete
+			}
+		}
+		err = ErrControlState
 	}
-	return ErrControlState
+	if bootstrapConstraintPublishing(indexes, constraints) {
+		return errBootstrapIncomplete
+	}
+	return err
+}
+
+// SHOW statements have separate read-committed schema views. Diagnose only a
+// strict control-metadata failure; complete valid pairs take the ordinary path.
+func bootstrapConstraintPublishing(indexes, constraints []*bolt.Record) bool {
+	if len(indexes) == 0 && len(constraints) == 1 {
+		con, owner, err := readConstraint(constraints[0], controlConstraint, true)
+		return err == nil && owner == controlConstraint && expectedControlKey(con)
+	}
+	if len(indexes) != 1 {
+		return false
+	}
+	idx, owner, err := readIndex(indexes[0], controlConstraint, true)
+	if err != nil || !expectedControlKey(idx) || idx.State == "FAILED" {
+		return false
+	}
+	if len(constraints) == 0 {
+		return owner == "" || owner == controlConstraint
+	}
+	// Neo4j can publish the backing index before its nullable owner field.
+	// An explicit different owner is affirmative conflict, never incomplete.
+	if len(constraints) != 1 || owner != "" {
+		return false
+	}
+	con, owned, err := readConstraint(constraints[0], controlConstraint, true)
+	return err == nil && owned == controlConstraint && expectedControlKey(con)
+}
+
+func expectedControlKey(obj schemaObject) bool {
+	return obj.Label == witnessLabel && slices.Equal(obj.Properties, []string{"key"})
 }
 
 func (r *Runner) valid(ctx context.Context) error {
@@ -291,15 +328,10 @@ func (r *Runner) bootstrapStage(ctx context.Context, phase string, change func(g
 }
 
 func (r *Runner) observeBootstrap(ctx context.Context, phase string, err error, verify func(context.Context, graphTx, string) error) error {
-	contended := errors.Is(err, errBootstrapDeadlock)
 	err = fmt.Errorf("Neo4j bootstrap %s failed: %w", phase, err)
-	observation := ctx
-	if contended {
-		var cancel context.CancelFunc
-		observation, cancel = context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-	}
-	for attempt := 0; contended || attempt < 3; attempt++ {
+	observation, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
 		if cause := ctx.Err(); cause != nil {
 			return errors.Join(err, cause)
 		}
@@ -311,23 +343,17 @@ func (r *Runner) observeBootstrap(ctx context.Context, phase string, err error, 
 			if cause := ctx.Err(); cause != nil {
 				return errors.Join(err, cause)
 			}
-			return err
+			return errors.Join(err, fmt.Errorf("Neo4j bootstrap observation failed: %w", observed))
 		}
-		if contended {
-			select {
-			case <-observation.Done():
-				if cause := ctx.Err(); cause != nil {
-					return errors.Join(err, cause)
-				}
-				return err
-			case <-time.After(50 * time.Millisecond):
+		select {
+		case <-observation.Done():
+			if cause := ctx.Err(); cause != nil {
+				return errors.Join(err, cause)
 			}
+			return err
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	if cause := ctx.Err(); cause != nil {
-		return errors.Join(err, cause)
-	}
-	return err
 }
 
 func controlNamespace(ctx context.Context, tx graphTx, allowed []string) error {
