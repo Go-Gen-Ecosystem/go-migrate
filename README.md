@@ -838,6 +838,11 @@ After a lost response, construct a runner with a nil catalog and call
 the named operation committed and the observed schema matches. A missing
 operation leaves the claim pending. SQL files are optional for recovery.
 
+The emulator exercises these paths locally. The separate
+[`TestManagedSpannerConformance`](spanner/managed_test.go) exercises
+the authenticated Google endpoint, a real database creation timestamp and
+named DDL operations. Managed conformance on the release candidate is pending.
+
 When submitting `UpdateDatabaseDdl`, choose an operation ID and retain the
 exact statements in order. If the response is lost, a Go caller can pass its
 Spanner v1 API client, full database resource, original ID and statements to
