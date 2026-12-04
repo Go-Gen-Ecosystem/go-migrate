@@ -1,0 +1,3 @@
+[
+  {"insert": "accounts", "documents": [{"_id": "sample-account", "active": true}]}
+]

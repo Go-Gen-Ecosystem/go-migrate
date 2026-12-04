@@ -1,0 +1,1 @@
+CREATE TABLE accounts (id UUID PRIMARY KEY, enabled BOOL NOT NULL);

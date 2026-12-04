@@ -1,0 +1,3 @@
+[
+  {"delete": "accounts", "deletes": [{"q": {"_id": "sample-account"}, "limit": 1}]}
+]

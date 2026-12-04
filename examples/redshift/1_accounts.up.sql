@@ -1,0 +1,1 @@
+CREATE TABLE accounts (id INTEGER NOT NULL, name VARCHAR);

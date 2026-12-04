@@ -7,10 +7,9 @@
 
 # go-migrate
 
-Run versioned SQL migrations from a standalone CLI, or embed the runner in a Go application.
-go-migrate supports PostgreSQL, MySQL/MariaDB, SQLite, SQL Server, Oracle Database and IBM Db2 LUW.
-The development branch also supports MongoDB commands on replica sets, table DDL on self-managed ClickHouse with Keeper, Neo4j node indexes and uniqueness constraints, and versioned table migrations on Cassandra, ScyllaDB vnode keyspaces, CockroachDB, Firebird 5, YugabyteDB YSQL, single-node CrateDB, rqlite and local QL files through the CLI, Go API and MCP.
-Preview the SQL, then require its plan ID at deployment to check the plan, database and schema under the migration lock.
+Run database migrations from a standalone CLI, embed the runner in a Go application,
+or give an MCP client a one-use grant for a reviewed plan. Choose a database below
+to see which migrations it accepts and a working example.
 
 [![Latest release](https://img.shields.io/github/v/release/Go-Gen-Ecosystem/go-migrate?label=release)](https://github.com/Go-Gen-Ecosystem/go-migrate/releases/latest)
 [![Integration statement coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FGo-Gen-Ecosystem%2Fgo-migrate%2Fcommits%2Fmain%2Fcheck-runs%3Fcheck_name%3Dstatement-coverage&query=%24.check_runs%5B0%5D.output.title&label=coverage)](https://github.com/Go-Gen-Ecosystem/go-migrate/actions/workflows/ci.yml?query=branch%3Amain)
@@ -20,9 +19,80 @@ Preview the SQL, then require its plan ID at deployment to check the plan, datab
 go install github.com/go-gen-ecosystem/go-migrate/cmd/gomigrate@latest
 ```
 
+## Database support in v1.2.0
+
+Select a driver with `--driver`. Each example directory is a separate migration catalog.
+PostgreSQL, MySQL/MariaDB, SQLite (including SQLCipher), SQL Server, Oracle and
+Db2 share the [SQL migration format](#sql-migrations), including repeatables,
+callbacks and versioned Up/Down scripts. The other adapters define which
+statements each migration can contain.
+
+| Database | CLI driver | What you can migrate | Example catalog | v1.2.0 verification |
+| --- | --- | --- | --- | --- |
+| [PostgreSQL](#postgresql-driver-compatibility) | `postgres`, `postgresql`, `pgx` | SQL scripts using pgx v5 in the CLI. Go callers can also supply a pgx v4 pool. | [SQL](examples/migrations) | Native CI and disposable failover |
+| MySQL / MariaDB | `mysql`, `mariadb` | SQL scripts. DDL can commit implicitly. | [SQL](examples/migrations) | MySQL 8.4 CI |
+| [SQLite](#sqlite-driver-selection) | `sqlite`, `sqlite3` | SQL scripts with the pure-Go driver. The optional `sqlite3-cgo` driver requires a CGO build. | [SQL](examples/migrations) | Native CI |
+| [SQL Server](#sql-server) | `sqlserver`, `mssql` | T-SQL batches with `GO` separators. | [T-SQL](examples/sqlserver) | SQL Server 2022 CI |
+| [Oracle Database](#oracle-database) | `oracle`, `oracledb` | SQL and PL/SQL with explicit statement blocks. | [Oracle SQL](examples/oracle) | Oracle 26ai Free CI |
+| [IBM Db2 LUW](#ibm-db2-luw) | `db2`, `db2luw` | SQL and SQL PL with explicit statement blocks. | [Db2 SQL](examples/db2) | Db2 Community Edition CI |
+| [MongoDB](#mongodb-replica-set-migrations) | `mongodb` | Ordered JSON command arrays in a replica-set transaction. | [JSON](examples/mongodb) | Replica-set CI |
+| [ClickHouse with Keeper](#run-a-versioned-table-migration-with-keeper) | `clickhouse` | One MergeTree table CREATE or DROP with `ON CLUSTER` per step. | [Distributed DDL](examples/clickhouse) | Self-managed cluster CI |
+| [ClickHouse Cloud](#clickhouse-cloud) | `clickhouse-cloud` | Experimental Shared database runner. One table CREATE per plan. Automatic rollback is unavailable. | [Cloud DDL](examples/clickhouse-cloud) | Managed test pending |
+| [Neo4j](#neo4j-schema-catalogs) | `neo4j` | Named node range indexes and node property uniqueness constraints. | [Cypher](examples/neo4j) | Disposable CI |
+| [Apache Cassandra](#apache-cassandra-cql-catalogs) | `cassandra` | CQL table CREATE and DROP in a single-datacenter keyspace. | [CQL](examples/cql) | Disposable CI |
+| [ScyllaDB](#scylladb-62-vnode-table-migrations) | `scylladb` | CQL table CREATE and DROP in a vnode keyspace. | [CQL](examples/cql) | Vnode CI |
+| [CockroachDB](#cockroachdb-table-catalogs) | `cockroachdb` | Versioned tables with a single-column primary key and explicit scalar types. | [CockroachDB SQL](examples/cockroachdb) | Disposable CI |
+| [YugabyteDB YSQL](#yugabytedb-ysql-table-catalogs) | `yugabytedb` | Versioned tables with a single-column primary key and default key distribution. | [Table DDL](examples/table) | Disposable CI |
+| [CrateDB](#cratedb-table-catalogs) | `cratedb` | Single-node table migrations with a single-column primary key. | [Table DDL](examples/table) | Single-node CI |
+| [Firebird](#firebird) | `firebird` | One table change per transaction on Firebird 5, SQL dialect 3, UTF8. | [Table DDL](examples/table) | Firebird 5 CI |
+| [rqlite](#rqlite-table-migrations) | `rqlite` | Tables with an integer or text primary key. Automatic rollback requires marked ownership at installation. | [Table DDL](examples/table) | Disposable CI |
+| [QL](#ql-file-databases) | `ql` | Local format 1 files. A table change and its history receipt commit together. | [QL](examples/ql) | Format 1 CI |
+| [SQLCipher](#encrypted-sqlite-files-with-sqlcipher) | `sqlcipher` | SQLite migrations on encrypted files. Execution requires a custom CGO build linked to SQLCipher. | [SQL](examples/migrations) | SQLCipher build CI |
+| [Amazon Redshift](#amazon-redshift) | `redshift` | Offline SQL risk lint and an experimental runner for paired scalar table CREATE and DROP. | [Redshift SQL](examples/redshift) | Managed test pending |
+| [Google Cloud Spanner](#google-cloud-spanner-table-catalogs-and-ddl-operations) | `spanner` | One GoogleSQL table per plan. The ownership mode selected at installation determines rollback eligibility. | [GoogleSQL](examples/spanner) | Emulator passed, managed test pending |
+
+The release commit passed six native database jobs and thirteen disposable adapter jobs.
+The PostgreSQL failover job exercised lost and unsent commits on its own primary and
+replica. [Native CI](https://github.com/Go-Gen-Ecosystem/go-migrate/actions/runs/47165618934) · [Adapter CI](https://github.com/Go-Gen-Ecosystem/go-migrate/actions/runs/47165618462) · [Failover CI](https://github.com/Go-Gen-Ecosystem/go-migrate/actions/runs/47165558068)
+
+From the repository root, try an example with the standalone CLI. These commands read
+local files and work without database credentials. To review and apply a migration
+to a disposable SQLite file, follow the [example walkthrough](examples/README.md).
+
+```sh
+gomigrate --driver sqlite --dir examples/migrations lint
+gomigrate --driver mongodb --dir examples/mongodb lint
+gomigrate --driver cassandra --dir examples/cql lint
+```
+
+## Migration sources
+
+The general SQL runner loads one source per catalog. Native profiles such as
+MongoDB and Cassandra use a local `--dir` for CLI execution. In Go, their
+catalog APIs accept an `fs.FS`.
+
+| Source | CLI | Go API |
+| --- | --- | --- |
+| Local directory | `--dir` | `WithFS(os.DirFS(dir))` |
+| [Go filesystem, including embedded SQL](#library) | Go library only | `WithFS` with `fs.FS` or `embed.FS` |
+| [HTTPS files with a trusted SHA-256 manifest](#load-sql-from-a-remote-release) | Go library only | `WithRemoteSource` |
+| [GitHub.com / GitHub Enterprise Server](#load-a-directory-from-github) | `--github-source` / `--github-enterprise-source` | `WithGitHubSource` |
+| [GitLab.com / self-managed GitLab](#load-a-directory-from-gitlab) | `--gitlab-source` | `WithGitLabSource` |
+| [Bitbucket Cloud](#load-a-directory-from-bitbucket-cloud) | `--bitbucket-source` | `WithBitbucketSource` |
+| [Bitbucket Data Center](#load-a-directory-from-bitbucket-data-center) | `--bitbucket-dc-source` | `WithBitbucketDataCenterSource` |
+| [Amazon S3](#load-a-release-from-amazon-s3) | `--s3-source` | `WithS3Source` |
+| [Google Cloud Storage](#load-a-release-from-google-cloud-storage) | `--gcs-source` | `WithGCSSource` |
+| [Go-Bindata](#load-sql-embedded-by-go-bindata) / [pkger](#load-sql-embedded-by-pkger) | Go library only | `WithGoBindata` / `WithPkger` |
+
+Git sources take a full commit SHA. S3 pins the manifest digest. GCS also pins
+object generations. To include Go functions in the SQL version sequence, register
+them in your application with `WithGoMigrations`.
+
 ## Why go-migrate
 
-The table compares built-in capabilities in three pinned releases. A dash means we found no built-in equivalent for that row.
+This historical comparison uses three pinned releases. For the current release's
+source options, see [Migration sources](#migration-sources). A dash means we found
+no built-in equivalent in the version shown.
 
 | Capability | go-migrate v1.0.1 | golang-migrate v4.20.1 | goose v3.30.1 |
 |---|---|---|---|
@@ -859,7 +929,7 @@ operation leaves the claim pending. SQL files are optional for recovery.
 The emulator exercises these paths locally. The separate
 [`TestManagedSpannerConformance`](spanner/managed_test.go) exercises
 the authenticated Google endpoint, a real database creation timestamp and
-named DDL operations. Managed conformance on the release candidate is pending.
+named DDL operations when run against a managed instance.
 
 When submitting `UpdateDatabaseDdl`, choose an operation ID and retain the
 exact statements in order. If the response is lost, a Go caller can pass its
@@ -1382,7 +1452,7 @@ Run `gomigrate lint --driver redshift --dir migrations` to review Redshift SQL o
 The profile checks top-level statements in Up migrations and migrate callbacks.
 Transaction findings use the migration's declared mode. Manual transaction flow
 in a `notransaction` script and SQL inside procedure bodies fall outside this analysis.
-The development branch also has an experimental native runner for paired table
+The v1.2.0 release includes an experimental native runner for paired table
 migrations. Its managed Redshift conformance gate is required before production
 use. Broad SQL scripts can still be linted offline.
 
@@ -1548,13 +1618,13 @@ review a fresh plan before launching again.
 
 ```yaml
 # Pull requests: annotate risky SQL, fail on errors
-- uses: go-gen-ecosystem/go-migrate@v1
+- uses: go-gen-ecosystem/go-migrate@v1.2.0
   with: { command: lint, driver: postgres }
 
 # Deploy: show the plan, then apply exactly that plan
-- uses: go-gen-ecosystem/go-migrate@v1
+- uses: go-gen-ecosystem/go-migrate@v1.2.0
   with: { command: up --sql, dsn: "${{ secrets.DATABASE_URL }}" }
-- uses: go-gen-ecosystem/go-migrate@v1
+- uses: go-gen-ecosystem/go-migrate@v1.2.0
   with: { command: "up --expect-plan ${{ vars.APPROVED_PLAN_ID }}", dsn: "${{ secrets.DATABASE_URL }}" }
 ```
 
@@ -1609,7 +1679,11 @@ Additional rules:
 |---|---|
 | `init` | write a config and `migrations/` |
 | `create NAME [--seq] [--pair]` | create a migration |
-| `receipt --plan-id ID` | look up a committed Firebird, rqlite or QL operation |
+| `bootstrap` | initialize the selected native adapter's migration history |
+| `receipt --plan-id ID` | inspect completion evidence on ClickHouse Cloud, Firebird, QL, Redshift or rqlite |
+| `inspect-claim`, `resume`, `cancel-claim` | inspect or recover interrupted work where the adapter supports that operation |
+| `inspect-ddl --cluster NAME --entry ENTRY` | check a self-managed ClickHouse distributed DDL queue entry |
+| `rqlite-target`, `redshift-rebind` | manage the binding between a deployment and its restore generation |
 | `lint [--fail-on LEVEL]` | static risk analysis |
 | `up [--to V] [--dry-run \| --sql] [--expect-plan ID]` | apply pending migrations |
 | `down [--steps N \| --to V \| --to-tag T \| --all] [--dry-run \| --sql] [--expect-plan ID]` | roll back |
@@ -1643,7 +1717,8 @@ Global flags:
 | Purpose | Flags |
 |---|---|
 | Connection | `--config`, `--dsn`, `--driver` |
-| Migrations | `--dir`, `--github-source`, `--github-enterprise-source`, `--s3-source`, `--gitlab-source`, `--gcs-source`, `--bitbucket-source`, `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
+| Migration source | Choose one of the selectors in [Migration sources](#migration-sources). |
+| Migration options | `--table`, `--context`, `--label`, `--placeholder`, `--baseline-on-migrate` |
 | Output | `-o text\|json` |
 | Logging | `--log-level`, `--log-format` |
 
