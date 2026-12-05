@@ -1,0 +1,91 @@
+name: MCP migration plan review
+on:
+  push:
+    branches: [tutorial/mcp-plan-review]
+
+permissions:
+  contents: read
+
+env:
+  LAB: /tmp/gomigrate-mcp-${{ github.run_id }}-${{ github.run_attempt }}
+  RELEASE_SHA256: 11007d4c9705ec6a1a94d18c282a26824b772d77211e8fec06639a86e7092e0c
+
+jobs:
+  plan:
+    name: Review the SQL and the two SQLite targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.seal.outputs.digest }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install the published v1.2.1 binary and plan both targets
+        run: |
+          set -euo pipefail
+          mkdir -m 700 "$LAB"
+          archive="$RUNNER_TEMP/release.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/Go-Gen-Ecosystem/go-migrate/releases/download/v1.2.1/go-migrate_1.2.1_linux_amd64.tar.gz -o "$archive"
+          printf '%s  %s\n' "$RELEASE_SHA256" "$archive" | sha256sum --check
+          tar -xzOf "$archive" gomigrate > "$LAB/gomigrate"
+          chmod 700 "$LAB/gomigrate"
+          "$LAB/gomigrate" --version
+          python3 scripts/ci/mcp_plan_review.py prepare "$LAB/gomigrate" "$LAB"
+      - name: Seal the reviewed snapshot
+        id: seal
+        run: |
+          set -euo pipefail
+          tar -czf "$RUNNER_TEMP/review.tgz" -C "$LAB" .
+          digest=$(sha256sum "$RUNNER_TEMP/review.tgz" | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          printf '\nReviewed fixture SHA-256: `%s`\nWorkflow commit: `%s`\n' "$digest" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Store the binary, catalogs, databases and reviewed IDs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        id: upload
+        with:
+          name: reviewed-sqlite-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  apply:
+    name: Apply after human review
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: mcp-tutorial-review
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require a recorded approval for this environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" > "$RUNNER_TEMP/reviews.json"
+          jq -e '[.[] | select((.state | ascii_downcase) == "approved" and .user.type == "User") | select(any(.environments[]?; .name == "mcp-tutorial-review")) | .user.login] | select(length > 0)' "$RUNNER_TEMP/reviews.json"
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retrieve the exact artifact presented for review
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact }}
+          path: ${{ runner.temp }}/review
+          merge-multiple: true
+      - name: Verify the snapshot, introduce migration 2, and query both databases
+        env:
+          EXPECTED_DIGEST: ${{ needs.plan.outputs.digest }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/review/review.tgz"
+          printf '%s  %s\n' "$EXPECTED_DIGEST" "$archive" | sha256sum --check
+          mkdir -m 700 "$LAB"
+          tar -xzf "$archive" -C "$LAB"
+          python3 scripts/ci/mcp_plan_review.py execute "$LAB/gomigrate" "$LAB"
